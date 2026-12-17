@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -56,6 +57,8 @@ func run(args []string) error {
 		"comma-separated Host header values accepted over HTTP (default: loopback and --host; \"*\" allows any)")
 	allowedOrigins := fs.String("allowed-origins", os.Getenv("ALPACA_MCP_ALLOWED_ORIGINS"),
 		"comma-separated browser Origins accepted over HTTP (default: origins on allowed hosts; \"*\" allows any)")
+	logMessages := fs.String("log-messages", os.Getenv("ALPACA_MCP_LOG_MESSAGES"),
+		"log every MCP message as indented JSON to this file (\"-\" for stderr); off when empty")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -92,7 +95,18 @@ func run(args []string) error {
 		logger.Warn("LIVE trading is enabled (ALPACA_PAPER_TRADE=false): orders use real money")
 	}
 
-	server, err := alpacamcp.NewServer(cfg, alpacamcp.Options{Logger: logger})
+	opts := alpacamcp.Options{Logger: logger}
+	if *logMessages != "" {
+		w, closeLog, err := openMessageLog(*logMessages)
+		if err != nil {
+			return fmt.Errorf("opening --log-messages: %w", err)
+		}
+		defer closeLog()
+		opts.MessageLog = w
+		logger.Info("logging every MCP message as JSON (may include account data)", "to", *logMessages)
+	}
+
+	server, err := alpacamcp.NewServer(cfg, opts)
 	if err != nil {
 		return err
 	}
@@ -143,4 +157,18 @@ func run(args []string) error {
 		defer cancel()
 		return httpServer.Shutdown(shutdownCtx)
 	}
+}
+
+// openMessageLog opens the --log-messages destination: "-" or "stderr" for
+// standard error (never stdout, which carries the stdio protocol), otherwise a
+// file appended to and readable only by its owner.
+func openMessageLog(dest string) (io.Writer, func(), error) {
+	if dest == "-" || dest == "stderr" {
+		return os.Stderr, func() {}, nil
+	}
+	f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, func() { _ = f.Close() }, nil
 }

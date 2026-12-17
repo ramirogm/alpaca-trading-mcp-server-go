@@ -165,6 +165,9 @@ docker build -t alpaca-mcp-server-go .
 | `ALPACA_MCP_USER_AGENT`      | No       | `APCA-MCP-TRADING/2.4.1 (go-port/0.1.0)` | User-Agent sent to Alpaca; set to empty to send none   |
 | `ALPACA_MCP_ALLOWED_HOSTS`   | No       | loopback + `--host`           | Same as `--allowed-hosts`                                         |
 | `ALPACA_MCP_ALLOWED_ORIGINS` | No       | origins on allowed hosts      | Same as `--allowed-origins`                                       |
+| `ALPACA_CONFIRM_ORDERS`      | No       | `true`                        | Ask the person before money-moving tools run (Go port only); see [Confirming orders](#confirming-orders) |
+| `ALPACA_MCP_CONFIRM_KEY`     | No       | random per process            | Base64 key (16+ bytes) that signs confirmation state; set the same value on every instance behind a load balancer |
+| `ALPACA_MCP_LOG_MESSAGES`    | No       | off                           | Same as `--log-messages`                                          |
 | `PORT`                       | No       | `8000`                        | Default HTTP port                                                 |
 
 ### Toolset filtering
@@ -204,6 +207,7 @@ alpaca-mcp-server [flags]
   --env-file         load variables from a .env file (existing variables win)
   --allowed-hosts    comma-separated Host header values accepted over HTTP; "*" = any
   --allowed-origins  comma-separated browser Origins accepted over HTTP; "*" = any
+  --log-messages     log every MCP message as indented JSON to this file ("-" = stderr)
   --version          print the version
 ```
 
@@ -234,6 +238,96 @@ alpaca-mcp-server --transport streamable-http --host 0.0.0.0 \
 The HTTP transports have **no authentication** of their own, and anyone who can
 reach the port can trade with your keys. Expose them only behind an authenticating
 proxy, or on a trusted network.
+
+## Confirming orders
+
+Before a tool that moves money runs, the server asks **the person** (not the model)
+to confirm, using MCP [elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation).
+The client shows a short form with a summary and a checkbox. Nothing is sent to
+Alpaca until the person ticks it and submits.
+
+These tools ask:
+
+- `place_stock_order`, `place_crypto_order`, `place_option_order` (buys and sells)
+- `replace_order_by_id`
+- `close_position`, `close_all_positions`
+- `exercise_options_position`
+
+The summary says whether the account is paper or live, and describes the request in
+plain words, with an estimate where the server can make one. For example:
+
+```
+[PAPER] Buy 500 AAPL at market (time in force: day).
+Estimated cost about $95,000 (last trade $190.00).
+```
+
+Estimates come from the order's limit price, or from the latest trade, the current
+position or the order being replaced. If a lookup fails, the summary says
+"Estimate unavailable" and the prompt is still shown.
+
+How it works on the wire:
+
+- **Protocol 2026-07-28 clients:** the first `tools/call` returns an
+  `input_required` result with the form in `inputRequests` and a signed
+  `requestState`. The client shows the form, then calls the tool again with the
+  answer in `inputResponses` and the same `requestState`.
+- **Older clients (2025-11-25 and before):** the server sends `elicitation/create`
+  while the `tools/call` is still open, and finishes the call once the client
+  answers.
+
+An answer counts only together with a valid `requestState`. That state is signed by
+the server, expires after 10 minutes, can be used once, and is tied to the exact tool
+and arguments. A model or client can't skip the prompt by sending its own answer, and
+approving 1 share can't be replayed as approval for 500.
+
+If the person declines, cancels or leaves the box unticked, the tool returns an
+error saying nothing was sent to Alpaca. Non-interactive runs (for example
+`claude -p`) cancel prompts, so their orders are refused.
+
+**Clients that can't show forms** (they don't declare the `elicitation` capability)
+run these tools without asking, as before, and the server logs a warning:
+`tool ran without human confirmation`. To turn confirmations off everywhere, set
+`ALPACA_CONFIRM_ORDERS=false`.
+
+## Logging client interactions
+
+To see exactly what a client and the server say to each other, start the server
+with `--log-messages` (or `ALPACA_MCP_LOG_MESSAGES`):
+
+```bash
+alpaca-mcp-server --log-messages /tmp/alpaca-mcp-messages.json   # to a file (mode 0600)
+alpaca-mcp-server --log-messages -                                 # to stderr
+```
+
+Every message is written as an indented JSON object: requests, their responses,
+notifications, and the server's own requests to the client, such as
+`elicitation/create`. A request and its response share `method` and `id`, and `seq`
+gives the order. The output is a stream of objects that `jq` reads as is:
+
+```json
+{
+  "seq": 4,
+  "time": "2026-12-17T16:03:24.118Z",
+  "direction": "client → server",
+  "kind": "request",
+  "method": "tools/call",
+  "id": 2,
+  "params": {
+    "name": "place_stock_order",
+    "arguments": { "symbol": "AAPL", "side": "buy", "qty": "500" }
+  }
+}
+```
+
+```bash
+jq -c '{seq, direction, kind, method}' /tmp/alpaca-mcp-messages.json
+```
+
+Messages are logged as the SDK hands them to the server, not as raw bytes. So the
+`resultType` field that 2026-07-28 clients see on the wire isn't shown. Over stdio,
+never log to stdout: stdout carries the protocol. The log contains tool results,
+including account data, so keep it private. Alpaca API keys never travel in MCP
+messages, so they never appear in it.
 
 ## Available tools
 
@@ -317,8 +411,12 @@ proxy, or on a trusted network.
   or numbers, and are always sent to Alpaca as strings.
 - **Exact numbers.** API responses are passed through with exact decimal numbers; no
   float rounding.
-- **Extra settings.** `TRADING_API_URL`, `--allowed-hosts` and `--allowed-origins`
-  exist only in this port.
+- **Order confirmation.** Money-moving tools ask the person to confirm through
+  elicitation before they run (see [Confirming orders](#confirming-orders)). Upstream
+  places them straight away.
+- **Extra settings.** `TRADING_API_URL`, `ALPACA_CONFIRM_ORDERS`,
+  `ALPACA_MCP_CONFIRM_KEY`, `--log-messages`, `--allowed-hosts` and
+  `--allowed-origins` exist only in this port.
 
 ## Development
 
@@ -355,6 +453,8 @@ internal/alpacamcp/
   orders.go marketdata.go   hand-written tools
   docs.go                   ReadMe documentation MCP proxy
   envelope.go               trust-boundary envelope
+  confirm.go preview.go     human confirmation for money-moving tools
+  messagelog.go             --log-messages JSON interaction log
   httpguard.go              Host/Origin protection for HTTP transports
   specs/                    embedded Alpaca OpenAPI specs
 ```

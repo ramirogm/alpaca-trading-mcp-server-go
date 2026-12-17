@@ -1,7 +1,9 @@
 package alpacamcp
 
 import (
+	"encoding/base64"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -17,10 +19,14 @@ type Options struct {
 	HTTPClient *http.Client
 	// Docs answers the documentation tools. Default: Alpaca's ReadMe MCP.
 	Docs DocsCaller
-	// Now returns the current time for relative lookbacks. Default time.Now.
+	// Now returns the current time for relative lookbacks and confirmation
+	// expiry. Default time.Now.
 	Now func() time.Time
 	// Logger receives warnings. Default: slog.Default().
 	Logger *slog.Logger
+	// MessageLog, when set, receives every MCP message as indented JSON
+	// (see messagelog.go).
+	MessageLog io.Writer
 }
 
 // NewServer builds the MCP server: generated tools for every allowlisted
@@ -51,10 +57,40 @@ func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 	specOps := ActiveOperations(active)
 
 	server := mcp.NewServer(&mcp.Implementation{Name: ServerName, Title: ServerName, Version: Version}, nil)
+	if opts.MessageLog != nil {
+		installMessageLog(server, opts.MessageLog, time.Now)
+	}
 
 	clients := map[string]*apiClient{
 		SpecTrading:    newAPIClient(cfg.TradingURL(), cfg, opts.HTTPClient),
 		SpecMarketData: newAPIClient(cfg.DataBaseURL, cfg, opts.HTTPClient),
+	}
+
+	var gate *confirmGate
+	if cfg.ConfirmOrders {
+		var key []byte
+		if cfg.ConfirmKey != "" {
+			k, err := base64.StdEncoding.DecodeString(cfg.ConfirmKey)
+			if err != nil || len(k) < 16 {
+				return nil, fmt.Errorf("ALPACA_MCP_CONFIRM_KEY must be base64 of at least 16 bytes")
+			}
+			key = k
+		}
+		g, err := newConfirmGate(key, opts.Now, opts.Logger, &previewer{
+			paper:   cfg.Paper,
+			trading: clients[SpecTrading],
+			data:    clients[SpecMarketData],
+		})
+		if err != nil {
+			return nil, err
+		}
+		gate = g
+	}
+	gateFor := func(name string) *confirmGate {
+		if _, ok := confirmTools[name]; ok {
+			return gate
+		}
+		return nil
 	}
 
 	for _, spec := range []string{SpecTrading, SpecMarketData} {
@@ -87,12 +123,12 @@ func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 			if err != nil {
 				return nil, err
 			}
-			addTool(server, t.mcpTool(), t.call)
+			addGatedTool(server, t.mcpTool(), t.call, gateFor(def.Name))
 		}
 	}
 
 	if active["trading"] {
-		registerOrderTools(server, clients[SpecTrading])
+		registerOrderTools(server, clients[SpecTrading], gate)
 	}
 	if active["stock-data"] {
 		registerHistoryTools(server, clients[SpecMarketData], stockHistoryTools, opts.Now)

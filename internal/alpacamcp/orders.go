@@ -51,8 +51,8 @@ func setIf(body map[string]any, key, val string) {
 	}
 }
 
-func registerOrderTools(s *mcp.Server, c *apiClient) {
-	addTool(s, &mcp.Tool{
+func registerOrderTools(s *mcp.Server, c *apiClient, gate *confirmGate) {
+	addGatedTool(s, &mcp.Tool{
 		Name:        "place_stock_order",
 		Description: "Place a stock or ETF order.",
 		Annotations: orderAnnotations("Place Stock Order"),
@@ -134,9 +134,9 @@ func registerOrderTools(s *mcp.Server, c *apiClient) {
 			body["advanced_instructions"] = adv
 		}
 		return postOrder(ctx, c, body)
-	})
+	}, gate)
 
-	addTool(s, &mcp.Tool{
+	addGatedTool(s, &mcp.Tool{
 		Name:        "place_crypto_order",
 		Description: "Place a cryptocurrency order.",
 		Annotations: orderAnnotations("Place Crypto Order"),
@@ -169,9 +169,9 @@ func registerOrderTools(s *mcp.Server, c *apiClient) {
 			return errorPayload(r.err.Error()), true
 		}
 		return postOrder(ctx, c, body)
-	})
+	}, gate)
 
-	addTool(s, &mcp.Tool{
+	addGatedTool(s, &mcp.Tool{
 		Name: "place_option_order",
 		Description: "Place an options order (single-leg or multi-leg). " +
 			"For single-leg orders, provide symbol, side, and qty. " +
@@ -255,7 +255,7 @@ func registerOrderTools(s *mcp.Server, c *apiClient) {
 			body["legs"] = out
 		}
 		return postOrder(ctx, c, body)
-	})
+	}, gate)
 }
 
 func cloneWith(m map[string]any, key string, val any) map[string]any {

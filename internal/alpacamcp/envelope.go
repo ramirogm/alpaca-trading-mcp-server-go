@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -79,7 +80,18 @@ type toolFunc func(ctx context.Context, args map[string]any) (payload any, isErr
 // addTool registers a tool whose results are wrapped in the trust-boundary
 // envelope.
 func addTool(s *mcp.Server, tool *mcp.Tool, fn toolFunc) {
+	addGatedTool(s, tool, fn, nil)
+}
+
+// addGatedTool is addTool for a tool that needs the person's confirmation
+// before it runs (see confirm.go). A nil gate means no confirmation.
+func addGatedTool(s *mcp.Server, tool *mcp.Tool, fn toolFunc, gate *confirmGate) {
 	risk := outputRiskByName(tool.Name)
+	if gate != nil {
+		t := *tool
+		t.Description = strings.TrimSpace(t.Description) + confirmDescriptionNote
+		tool = &t
+	}
 	s.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args := map[string]any{}
 		if req.Params != nil {
@@ -88,6 +100,11 @@ func addTool(s *mcp.Server, tool *mcp.Tool, fn toolFunc) {
 				if err := json.Unmarshal(raw, &args); err != nil {
 					return wrapResult(tool.Name, risk, errorPayload("arguments must be a JSON object: "+err.Error()), true), nil
 				}
+			}
+		}
+		if gate != nil {
+			if res := gate.check(ctx, req, tool.Name, args); res != nil {
+				return res, nil
 			}
 		}
 		payload, isErr := fn(ctx, args)

@@ -33,6 +33,16 @@ type Config struct {
 	// UserAgent is sent with every Alpaca request. Empty means no
 	// User-Agent header at all.
 	UserAgent string
+
+	// ConfirmOrders makes order, replace, close and exercise tools ask the
+	// person to confirm before anything is sent to Alpaca (see confirm.go).
+	// ConfigFromEnv turns it on by default.
+	ConfirmOrders bool
+
+	// ConfirmKey is the base64 HMAC key that signs confirmation state. Empty
+	// means a random key per process; set it when several instances share
+	// traffic.
+	ConfirmKey string
 }
 
 // ConfigFromEnv reads the configuration from environment variables, using the
@@ -44,6 +54,8 @@ type Config struct {
 //	DATA_API_URL                       market data base URL override
 //	TRADING_API_URL                    trading base URL override (Go port only)
 //	ALPACA_MCP_USER_AGENT              User-Agent override; "" sends none
+//	ALPACA_CONFIRM_ORDERS              "true" (default) or "false" (Go port only)
+//	ALPACA_MCP_CONFIRM_KEY             base64 key for confirmation state (Go port only)
 func ConfigFromEnv() Config {
 	cfg := Config{
 		APIKey:         os.Getenv("ALPACA_API_KEY"),
@@ -53,6 +65,8 @@ func ConfigFromEnv() Config {
 		DataBaseURL:    MarketDataBaseURL,
 		Toolsets:       ParseToolsets(os.Getenv("ALPACA_TOOLSETS")),
 		UserAgent:      DefaultUserAgent(),
+		ConfirmOrders:  parseBoolEnv(os.Getenv("ALPACA_CONFIRM_ORDERS"), true),
+		ConfirmKey:     strings.TrimSpace(os.Getenv("ALPACA_MCP_CONFIRM_KEY")),
 	}
 	if v := strings.TrimSpace(os.Getenv("DATA_API_URL")); v != "" {
 		cfg.DataBaseURL = strings.TrimRight(ensureScheme(v), "/")

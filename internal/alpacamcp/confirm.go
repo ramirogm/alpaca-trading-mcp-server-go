@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin"
 )
 
 // Human confirmation for tools that move money.
@@ -32,6 +34,10 @@ import (
 // for the same tool and the same arguments. That stops a model or a raw client
 // from skipping the prompt by sending its own inputResponses, and stops an
 // approval for one order from being replayed for another.
+//
+// With sign-in on, the state also names the signed-in user and the OAuth
+// client that made the call, so one person's approval cannot authorize a call
+// made by another person, or by another client of the same person.
 
 // confirmTools lists the tools that need confirmation, with the title of the
 // checkbox the person ticks.
@@ -87,6 +93,10 @@ type confirmState struct {
 	ArgsHash string `json:"args_sha256"`
 	Nonce    string `json:"nonce"`
 	Exp      int64  `json:"exp"`
+	// User and Client identify the signed-in caller; empty with sign-in
+	// off.
+	User   string `json:"user,omitempty"`
+	Client string `json:"client,omitempty"`
 }
 
 // check returns nil when the call may run, or the result to return instead:
@@ -100,11 +110,13 @@ func (g *confirmGate) check(ctx context.Context, req *mcp.CallToolRequest, tool 
 
 	argsHash := hashArgs(args)
 	var params *mcp.CallToolParamsRaw
+	var extra *mcp.RequestExtra
 	if req != nil {
-		params = req.Params
+		params, extra = req.Params, req.Extra
 	}
+	caller, _ := signin.CallerFrom(ctx, extra)
 	if params != nil && params.RequestState != "" {
-		st, err := g.verify(params.RequestState, tool, argsHash)
+		st, err := g.verify(params.RequestState, tool, argsHash, caller)
 		if err == nil {
 			answer, _ := params.InputResponses[confirmInputID].(*mcp.ElicitResult)
 			if answer != nil {
@@ -127,16 +139,16 @@ func (g *confirmGate) check(ctx context.Context, req *mcp.CallToolRequest, tool 
 	} else if params != nil && len(params.InputResponses) > 0 {
 		g.logger.Warn("ignoring confirmation sent without state; asking again", "tool", tool)
 	}
-	return g.ask(ctx, tool, args, argsHash)
+	return g.ask(ctx, tool, args, argsHash, caller)
 }
 
 // ask builds the input-required result.
-func (g *confirmGate) ask(ctx context.Context, tool string, args map[string]any, argsHash string) *mcp.CallToolResult {
+func (g *confirmGate) ask(ctx context.Context, tool string, args map[string]any, argsHash string, caller signin.Caller) *mcp.CallToolResult {
 	pctx, cancel := context.WithTimeout(ctx, previewTimeout)
 	defer cancel()
 	message := g.preview.describe(pctx, tool, args)
 
-	state, err := g.sign(tool, argsHash)
+	state, err := g.sign(tool, argsHash, caller)
 	if err != nil {
 		return wrapResult(tool, outputRiskByName(tool),
 			errorPayload("could not prepare the confirmation: "+err.Error()), true)
@@ -170,7 +182,7 @@ func (g *confirmGate) ask(ctx context.Context, tool string, args map[string]any,
 	}
 }
 
-func (g *confirmGate) sign(tool, argsHash string) (string, error) {
+func (g *confirmGate) sign(tool, argsHash string, caller signin.Caller) (string, error) {
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
@@ -180,6 +192,8 @@ func (g *confirmGate) sign(tool, argsHash string) (string, error) {
 		ArgsHash: argsHash,
 		Nonce:    base64.RawURLEncoding.EncodeToString(nonce),
 		Exp:      g.now().Add(confirmStateTTL).Unix(),
+		User:     caller.User,
+		Client:   caller.Client,
 	})
 	if err != nil {
 		return "", err
@@ -199,9 +213,10 @@ var (
 	errStateSignature = errors.New("bad signature")
 	errStateExpired   = errors.New("expired")
 	errStateMismatch  = errors.New("state is for a different call")
+	errStateCaller    = errors.New("state was issued to a different user or client")
 )
 
-func (g *confirmGate) verify(state, tool, argsHash string) (*confirmState, error) {
+func (g *confirmGate) verify(state, tool, argsHash string, caller signin.Caller) (*confirmState, error) {
 	body, sig, ok := strings.Cut(state, ".")
 	if !ok {
 		return nil, errStateMalformed
@@ -226,6 +241,9 @@ func (g *confirmGate) verify(state, tool, argsHash string) (*confirmState, error
 	}
 	if st.Tool != tool || st.ArgsHash != argsHash {
 		return nil, errStateMismatch
+	}
+	if st.User != caller.User || st.Client != caller.Client {
+		return nil, errStateCaller
 	}
 	return &st, nil
 }

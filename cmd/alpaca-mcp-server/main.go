@@ -21,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/alpacamcp"
+	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin"
 )
 
 func main() {
@@ -60,6 +61,12 @@ func run(args []string) error {
 		"comma-separated browser Origins accepted over HTTP (default: origins on allowed hosts; \"*\" allows any)")
 	logMessages := fs.String("log-messages", os.Getenv("ALPACA_MCP_LOG_MESSAGES"),
 		"log every MCP message as indented JSON to this file (\"-\" for stderr); off when empty")
+	authIssuer := fs.String("auth-issuer", os.Getenv("ALPACA_MCP_AUTH_ISSUER"),
+		"turn on OAuth sign-in (HTTP transports only): the authorization server's issuer, e.g. http://localhost:3000/api/auth")
+	publicURL := fs.String("public-url", os.Getenv("ALPACA_MCP_PUBLIC_URL"),
+		"with sign-in, this server's public MCP URL, the audience of its tokens (default http://localhost:<port>/mcp, or /sse)")
+	authJWKS := fs.String("auth-jwks-url", os.Getenv("ALPACA_MCP_AUTH_JWKS_URL"),
+		"with sign-in, where the issuer publishes its signing keys (default <issuer>/jwks)")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -80,6 +87,18 @@ func run(args []string) error {
 	if *envFile != "" {
 		if err := alpacamcp.LoadEnvFile(*envFile); err != nil {
 			return fmt.Errorf("loading --env-file: %w", err)
+		}
+		// Flag defaults were read from the environment before the file was
+		// loaded. Read them again, so that, say, ALPACA_MCP_AUTH_ISSUER in
+		// the file turns sign-in on. Flags given on the command line win.
+		set := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		for name, env := range envFlags {
+			if v, ok := os.LookupEnv(env); ok && !set[name] {
+				if err := fs.Set(name, v); err != nil {
+					return fmt.Errorf("%s from --env-file: %w", env, err)
+				}
+			}
 		}
 	}
 
@@ -117,6 +136,9 @@ func run(args []string) error {
 	defer stop()
 
 	if *transport == "stdio" {
+		if *authIssuer != "" {
+			logger.Info("sign-in applies to the HTTP transports only; stdio runs without it", "auth_issuer", *authIssuer)
+		}
 		var t mcp.Transport = &mcp.StdioTransport{}
 		if msgLog != nil {
 			t = msgLog.Transport(t)
@@ -126,34 +148,39 @@ func run(args []string) error {
 
 	listens := newListenStreams()
 	server.AddReceivingMiddleware(listens.middleware)
-	getServer := func(*http.Request) *mcp.Server { return server }
 	guard := alpacamcp.NewHostOriginGuard(*host,
 		alpacamcp.SplitCSV(*allowedHosts), alpacamcp.SplitCSV(*allowedOrigins))
 
-	mux := http.NewServeMux()
-	var path string
-	var handler http.Handler
-	if *transport == "streamable-http" {
-		path = "/mcp"
-		// The guard replaces the SDK's own localhost check, which would
-		// otherwise reject allowed non-loopback hosts behind a local proxy.
-		handler = mcp.NewStreamableHTTPHandler(getServer,
-			&mcp.StreamableHTTPOptions{DisableLocalhostProtection: true})
-	} else {
-		path = "/sse"
-		handler = mcp.NewSSEHandler(getServer, &mcp.SSEOptions{DisableLocalhostProtection: true})
+	var signIn *signin.Auth
+	if *authIssuer != "" {
+		path := "/mcp"
+		if *transport == "sse" {
+			path = "/sse"
+		}
+		resource := *publicURL
+		if resource == "" {
+			resource = "http://localhost:" + strconv.Itoa(*port) + path
+		}
+		signIn, err = signin.New(ctx, signin.Config{
+			Issuer: *authIssuer, Resource: resource, JWKSURL: *authJWKS, Logger: logger,
+		})
+		if err != nil {
+			return fmt.Errorf("sign-in: %w", err)
+		}
+		server.AddReceivingMiddleware(signin.AuditMiddleware(logger))
+		logger.Info("sign-in on", "issuer", *authIssuer, "resource", resource,
+			"resource_metadata", signIn.ResourceMetadataURL())
+		go signIn.CheckAuthServer(ctx)
+	} else if *publicURL != "" || *authJWKS != "" {
+		logger.Warn("--public-url and --auth-jwks-url have no effect without --auth-issuer")
 	}
-	if msgLog != nil {
-		// Inside the guard, so refused requests are not logged.
-		handler = msgLog.Handler(handler)
-	}
-	mux.Handle(path, guard.Wrap(handler))
 
+	handler, path := newHTTPHandler(server, *transport, guard, signIn, msgLog)
 	addr := net.JoinHostPort(*host, strconv.Itoa(*port))
 	if *allowedHosts == "" && (*host == "0.0.0.0" || *host == "::") {
 		logger.Warn("bound to all interfaces but only loopback Host headers are accepted; set --allowed-hosts")
 	}
-	httpServer := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	httpServer := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("serving MCP", "transport", *transport, "url", "http://"+addr+path)
@@ -169,6 +196,56 @@ func run(args []string) error {
 		logger.Info("shutting down", "timeout", shutdownTimeout)
 		return shutdown(httpServer, server, listens, shutdownTimeout, logger)
 	}
+}
+
+// envFlags maps the flags whose default comes from an environment variable to
+// that variable.
+var envFlags = map[string]string{
+	"allowed-hosts":   "ALPACA_MCP_ALLOWED_HOSTS",
+	"allowed-origins": "ALPACA_MCP_ALLOWED_ORIGINS",
+	"log-messages":    "ALPACA_MCP_LOG_MESSAGES",
+	"auth-issuer":     "ALPACA_MCP_AUTH_ISSUER",
+	"public-url":      "ALPACA_MCP_PUBLIC_URL",
+	"auth-jwks-url":   "ALPACA_MCP_AUTH_JWKS_URL",
+}
+
+// newHTTPHandler serves the MCP endpoint for transport ("streamable-http" or
+// "sse") behind the Host/Origin guard and, when signIn is not nil, the
+// bearer-token check. With sign-in it also serves the protected-resource
+// metadata. It returns the handler and the MCP endpoint's path.
+func newHTTPHandler(server *mcp.Server, transport string, guard *alpacamcp.HostOriginGuard, signIn *signin.Auth, msgLog *alpacamcp.MessageLog) (http.Handler, string) {
+	getServer := func(*http.Request) *mcp.Server { return server }
+	mux := http.NewServeMux()
+	var path string
+	var h http.Handler
+	if transport == "streamable-http" {
+		path = "/mcp"
+		// The guard replaces the SDK's own localhost check, which would
+		// otherwise reject allowed non-loopback hosts behind a local proxy.
+		h = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{DisableLocalhostProtection: true})
+	} else {
+		path = "/sse"
+		h = mcp.NewSSEHandler(getServer, &mcp.SSEOptions{DisableLocalhostProtection: true})
+	}
+	// The message log sits inside the guard and the token check, so
+	// refused requests, and requests without a valid token, are not logged.
+	if msgLog != nil {
+		h = msgLog.Handler(h)
+	}
+	if signIn != nil {
+		if transport == "streamable-http" {
+			h = signIn.Protect(h)
+		} else {
+			h = signIn.ProtectSSE(h)
+		}
+	}
+	// The guard stays outermost, so a request from a disallowed host or
+	// origin is refused before its token is looked at.
+	mux.Handle(path, guard.Wrap(h))
+	if signIn != nil {
+		signIn.Routes(mux, path, guard.Wrap)
+	}
+	return mux, path
 }
 
 // shutdownTimeout bounds a graceful shutdown. It stays under the 30 seconds

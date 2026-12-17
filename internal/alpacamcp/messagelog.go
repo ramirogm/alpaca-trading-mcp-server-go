@@ -32,8 +32,12 @@ import (
 // to show the method and the time taken.
 //
 // Tool results can contain account data, so treat the log as sensitive.
-// Alpaca API keys never pass through MCP messages, and HTTP headers
-// (including Authorization) are never logged.
+// Alpaca API keys never pass through MCP messages, and HTTP headers are
+// never logged. So sign-in tokens, which travel in the Authorization
+// header, never appear in it either; the authorization server's codes and
+// tokens never reach this server at all. With sign-in on, the HTTP wrapper
+// runs inside the token check, so requests without a valid token are not
+// logged. cmd/alpaca-mcp-server's TestSignInOn checks this.
 type MessageLog struct {
 	mu      sync.Mutex
 	w       io.Writer

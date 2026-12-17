@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin"
 )
 
 // routedAlpaca is a fake Alpaca API with a canned reply per "METHOD path".
@@ -457,5 +460,38 @@ func TestUSD(t *testing.T) {
 		if got := usd(in); got != want {
 			t.Errorf("usd(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestConfirmStateBoundToCaller checks that, with sign-in on, an approval
+// given to one user or client cannot authorize a call by another. The HTTP
+// version of this test is in cmd/alpaca-mcp-server.
+func TestConfirmStateBoundToCaller(t *testing.T) {
+	g, err := newConfirmGate(nil, func() time.Time { return fixedNow }, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := signin.Caller{User: "user-alice", Client: "https://claude.ai/oauth/claude-code-client-metadata"}
+	argsHash := hashArgs(buy500)
+	state, err := g.sign("place_stock_order", argsHash, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.verify(state, "place_stock_order", argsHash, alice); err != nil {
+		t.Fatalf("same caller: %v", err)
+	}
+	for name, other := range map[string]signin.Caller{
+		"another user":            {User: "user-bob", Client: alice.Client},
+		"another client":          {User: alice.User, Client: "https://opencode.ai/oauth/opencode/client.json"},
+		"no sign-in (stdio, off)": {},
+	} {
+		if _, err := g.verify(state, "place_stock_order", argsHash, other); !errors.Is(err, errStateCaller) {
+			t.Errorf("%s: verify = %v, want errStateCaller", name, err)
+		}
+	}
+	// A state issued without sign-in is not accepted from a signed-in caller.
+	anon, _ := g.sign("place_stock_order", argsHash, signin.Caller{})
+	if _, err := g.verify(anon, "place_stock_order", argsHash, alice); !errors.Is(err, errStateCaller) {
+		t.Errorf("anonymous state for a signed-in caller: %v, want errStateCaller", err)
 	}
 }

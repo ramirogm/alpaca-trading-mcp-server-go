@@ -79,6 +79,9 @@ claude mcp add alpaca --scope user --transport stdio /absolute/path/to/alpaca-mc
   --env ALPACA_SECRET_KEY=your_alpaca_secret_key
 ```
 
+To share one server over HTTP with sign-in instead, see
+[Connect Claude Code](#connect-claude-code).
+
 ### opencode
 
 Add the server under `mcp` in `~/.config/opencode/opencode.json` (global) or in an
@@ -129,7 +132,8 @@ To use the HTTP transport instead, start the server yourself
 }
 ```
 
-Check that it is connected with `opencode mcp list`.
+Check that it is connected with `opencode mcp list`. With [sign-in](#sign-in-oauth) on,
+see [Connect opencode](#connect-opencode).
 
 ### Docker
 
@@ -168,6 +172,9 @@ docker build -t alpaca-mcp-server-go .
 | `ALPACA_CONFIRM_ORDERS`      | No       | `true`                        | Ask the person before money-moving tools run (Go port only); see [Confirming orders](#confirming-orders) |
 | `ALPACA_MCP_CONFIRM_KEY`     | No       | random per process            | Base64 key (16+ bytes) that signs confirmation state; set the same value on every instance behind a load balancer |
 | `ALPACA_MCP_LOG_MESSAGES`    | No       | off                           | Same as `--log-messages`                                          |
+| `ALPACA_MCP_AUTH_ISSUER`     | No       | off                           | Same as `--auth-issuer`; see [Sign-in](#sign-in-oauth)            |
+| `ALPACA_MCP_PUBLIC_URL`      | No       | `http://localhost:<port>/mcp` | Same as `--public-url`                                            |
+| `ALPACA_MCP_AUTH_JWKS_URL`   | No       | `<issuer>/jwks`               | Same as `--auth-jwks-url`                                         |
 | `PORT`                       | No       | `8000`                        | Default HTTP port                                                 |
 
 ### Toolset filtering
@@ -208,8 +215,15 @@ alpaca-mcp-server [flags]
   --allowed-hosts    comma-separated Host header values accepted over HTTP; "*" = any
   --allowed-origins  comma-separated browser Origins accepted over HTTP; "*" = any
   --log-messages     log every MCP message as indented JSON to this file ("-" = stderr)
+  --auth-issuer      turn on OAuth sign-in (HTTP only): the authorization server's issuer
+  --public-url       with sign-in, this server's public MCP URL (default http://localhost:<port>/mcp)
+  --auth-jwks-url    with sign-in, the issuer's signing keys (default <issuer>/jwks)
   --version          print the version
 ```
+
+Variables in the `--env-file` also set the flags that read the environment
+(`ALPACA_MCP_ALLOWED_HOSTS`, `ALPACA_MCP_LOG_MESSAGES`, `ALPACA_MCP_AUTH_ISSUER` and so
+on). Flags given on the command line win.
 
 A leading `serve` argument is accepted and ignored, for compatibility with older
 upstream Docker and Helm configs.
@@ -235,9 +249,10 @@ alpaca-mcp-server --transport streamable-http --host 0.0.0.0 \
   --allowed-hosts mcp.example.com --allowed-origins https://app.example.com
 ```
 
-The HTTP transports have **no authentication** of their own, and anyone who can
-reach the port can trade with your keys. Expose them only behind an authenticating
-proxy, or on a trusted network.
+Without [sign-in](#sign-in-oauth), the HTTP transports have **no
+authentication**, and anyone who can reach the port can trade with your keys. Turn
+sign-in on, or expose them only behind an authenticating proxy or on a trusted
+network.
 
 On `SIGTERM` or `Ctrl-C` the server shuts down gracefully, within 20 seconds:
 
@@ -250,6 +265,225 @@ On `SIGTERM` or `Ctrl-C` the server shuts down gracefully, within 20 seconds:
 20 seconds fits inside the 30 seconds that ECS and Kubernetes allow before they
 kill a container. Behind a load balancer, set its connection-draining delay to
 about the same time.
+
+## Sign-in (OAuth)
+
+The HTTP transports can require people to sign in. This is off by default, and stdio
+never uses it. With sign-in on:
+
+- Every request to `/mcp` (or `/sse`) needs an OAuth access token issued for this
+  server. Without one, the server answers `401` with a `WWW-Authenticate` header
+  pointing to its [protected-resource metadata](https://datatracker.ietf.org/doc/rfc9728).
+  MCP clients such as Claude Code and opencode then start sign-in by themselves.
+- Only people you add can sign in, with a password or with Google. Nobody can sign
+  themselves up.
+- The first time a client connects for a person, a consent screen asks that person to
+  approve the client.
+- Every tool call is logged with the person and the client (see [Audit log](#audit-log)).
+- Access tokens last 15 minutes and are only valid for this server.
+- All signed-in people share the one Alpaca account whose keys the server has.
+
+Sign-in is handled by a small authorization server in [`authserver/`](authserver/)
+(Node 22, [Better Auth](https://www.better-auth.com), SQLite). Clients identify
+themselves with [Client ID Metadata Documents](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration#client-id-metadata-documents)
+(CIMD), the MCP standard: a client's ID is a URL, such as
+`https://claude.ai/oauth/claude-code-client-metadata`, that serves its name and
+redirect URLs. Any CIMD client is accepted, and the consent screen is where a person
+decides. Dynamic client registration is off.
+
+### Start it
+
+You need Go and Node 22.12 or later. Put your Alpaca keys in `.env` at the
+repository root, as without sign-in. Then:
+
+```bash
+make up
+```
+
+This builds the server, installs the authorization server's packages, creates its
+database in `authserver/data/`, and runs both servers until you press Ctrl-C:
+
+- MCP server: `http://localhost:8000/mcp`
+- Sign-in: `http://localhost:3000`
+
+On first run it generates `BETTER_AUTH_SECRET` into `authserver/.env`. Keep that
+file together with `authserver/data/`, because the secret also encrypts the
+token-signing keys stored in the database.
+
+`make up SIGNIN=off` runs the MCP server alone without sign-in, as before. The
+ports and URLs can be changed with `AUTH_PORT`, `MCP_PORT`, `AUTH_URL` and
+`ALPACA_MCP_PUBLIC_URL` (see `scripts/up.sh`).
+
+With Docker, `docker compose up --build` runs the same two services. The database
+lives in a volume. Add users with
+`docker compose exec authserver npx tsx src/users.ts add you@example.com`.
+
+### Add and remove people
+
+```bash
+cd authserver
+npm run users -- add you@example.com --name "Your Name"   # asks for a password twice (12+ characters)
+npm run users -- add friend@gmail.com --google            # signs in only with that Google account
+npm run users -- list
+npm run users -- remove friend@gmail.com
+```
+
+The users command works on the database directly, so the server doesn't need to be
+running. A person added with a password can also use Google with the same email.
+
+`remove` deletes the person's sessions, consents and refresh tokens. Their client can
+no longer refresh, and the access token it already holds stops working within
+15 minutes (plus 30 seconds of allowed clock skew). `AUTH_ACCESS_TOKEN_TTL` (in
+seconds, at most 3600) sets the access-token lifetime.
+
+### Google sign-in (optional)
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/apis/credentials),
+   create an OAuth client ID of type **Web application**.
+2. Add the authorized redirect URI `http://localhost:3000/api/auth/callback/google`.
+   With another `AUTH_URL`, use `$AUTH_URL/api/auth/callback/google`.
+3. Put the client's ID and secret in `authserver/.env`:
+
+   ```
+   GOOGLE_CLIENT_ID=...apps.googleusercontent.com
+   GOOGLE_CLIENT_SECRET=...
+   ```
+
+4. Restart. The sign-in page now has a **Sign in with Google** button.
+
+Google can only be used by people you added. On every Google sign-in, the email must
+be verified by Google and must belong to a user in the database. Any other Google
+account is refused.
+
+### Connect Claude Code
+
+```bash
+claude mcp add --transport http alpaca http://localhost:8000/mcp
+```
+
+On its first request Claude Code gets the `401` and opens the sign-in page in your
+browser. If it doesn't, run `/mcp` in Claude Code and choose the server to
+authenticate. Sign in, check that the consent screen names **Claude Code**, and
+approve.
+
+Use exactly the server's public URL (`http://localhost:8000/mcp` by default, not
+`127.0.0.1`). Tokens are issued for that URL, and clients check that it matches the
+server's metadata.
+
+### Connect opencode
+
+Add the server as `remote`, without an `oauth` block. opencode uses CIMD only when no
+`oauth.client_id` is configured:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "alpaca": { "type": "remote", "url": "http://localhost:8000/mcp", "enabled": true }
+  }
+}
+```
+
+opencode starts sign-in when it connects; the consent screen names **opencode**. If
+it doesn't start, run:
+
+```bash
+opencode mcp auth alpaca
+```
+
+### The consent screen
+
+The consent screen shows:
+
+- the client's name, logo and home page, taken from its CIMD document;
+- the host of its client ID URL, so a look-alike name on another domain stands out;
+- the scopes requested, and that access is to **Alpaca MCP Server**.
+
+**Approve** finishes sign-in. **Decline** sends the client an `access_denied` error.
+An approval is remembered for that person and that client, so the screen appears
+once per client.
+
+### Audit log
+
+With sign-in on, the server writes one line to stderr for each tool call:
+
+```
+time=2026-12-17T16:03:24.118Z level=INFO msg="tool call" tool=place_stock_order user=6f1c9e2a email=you@example.com client=https://claude.ai/oauth/claude-code-client-metadata outcome=ok duration_ms=212
+```
+
+| Field         | Meaning                                                                    |
+| ------------- | -------------------------------------------------------------------------- |
+| `user`        | the person's ID in the authorization server (the token's `sub`)            |
+| `email`       | the person's email                                                         |
+| `client`      | the client's ID: its CIMD URL                                              |
+| `outcome`     | `ok`, `tool_error`, `protocol_error`, or `input_required` (the person was asked to [confirm](#confirming-orders); the confirmed retry is logged on its own line) |
+
+Requests that are turned away are logged too, with the path and reason:
+
+```
+level=INFO msg="rejected access token" path=/mcp reason="token expired"
+level=INFO msg="sign-in required: request without a bearer token" method=POST path=/mcp
+```
+
+Neither server's normal log ever shows passwords, API keys, tokens, authorization
+codes, cookies, `Authorization` headers or tool arguments. `--log-messages` records
+the MCP messages themselves, tool arguments included, but never HTTP headers, so
+tokens never appear in it. It runs inside the token check, so a request without a
+valid token isn't logged there at all. The authorization server logs only each
+request's method, path and status.
+
+Order confirmations are tied to the signed-in person and client too: one person's
+approval can't authorize a call made by someone else, or by another of their clients.
+
+### Settings
+
+MCP server (flag, or environment variable):
+
+| Flag              | Variable                   | Default                       | Meaning                                         |
+| ----------------- | -------------------------- | ----------------------------- | ----------------------------------------------- |
+| `--auth-issuer`   | `ALPACA_MCP_AUTH_ISSUER`   | off                           | Turns sign-in on: the authorization server's issuer, e.g. `http://localhost:3000/api/auth` |
+| `--public-url`    | `ALPACA_MCP_PUBLIC_URL`    | `http://localhost:<port>/mcp` | This server's URL as clients see it; tokens must be issued for it |
+| `--auth-jwks-url` | `ALPACA_MCP_AUTH_JWKS_URL` | `<issuer>/jwks`               | Where the issuer publishes its signing keys     |
+
+Authorization server (`authserver/.env`, see `authserver/.env.example`):
+
+| Variable                | Default                      | Meaning                                              |
+| ----------------------- | ---------------------------- | ---------------------------------------------------- |
+| `AUTH_URL`              | `http://localhost:3000`      | Its public URL; the issuer is `$AUTH_URL/api/auth`   |
+| `MCP_RESOURCE_URL`      | `http://localhost:8000/mcp`  | The MCP server's public URL; must equal `--public-url` |
+| `PORT`, `HOST`          | `3000`, `127.0.0.1`          | Where it listens                                     |
+| `AUTH_DB`               | `data/auth.db`               | SQLite file                                          |
+| `AUTH_ACCESS_TOKEN_TTL` | `900`                        | Access-token lifetime in seconds (at most 3600)      |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | unset     | Turn on Google sign-in                               |
+
+The MCP server checks every token's signature (EdDSA, ES256 or RS256 only), its
+type (`at+jwt`), issuer, audience, expiry, subject and client, and requires the
+`alpaca` scope. A token without that scope gets `403 insufficient_scope`.
+
+The authorization server doesn't have to be up when the MCP server starts. The MCP
+server warns if it can't reach it, and fetches the signing keys when the first token
+arrives.
+
+### Exposing it on a network
+
+OAuth needs HTTPS off your own machine. The MCP server refuses to start with an
+`http://` public URL or issuer on a host other than localhost. Put both servers
+behind a TLS reverse proxy, then set their public URLs:
+
+```bash
+# authserver/.env
+AUTH_URL=https://auth.example.com
+MCP_RESOURCE_URL=https://mcp.example.com/mcp
+
+# MCP server
+alpaca-mcp-server --transport streamable-http --env-file .env \
+  --auth-issuer https://auth.example.com/api/auth \
+  --public-url https://mcp.example.com/mcp \
+  --allowed-hosts mcp.example.com
+```
+
+Update the Google redirect URI to `https://auth.example.com/api/auth/callback/google`.
+Connect clients to `https://mcp.example.com/mcp`.
 
 ## Confirming orders
 
@@ -430,19 +664,31 @@ MCP messages, so they never appear in it.
 - **Order confirmation.** Money-moving tools ask the person to confirm through
   elicitation before they run (see [Confirming orders](#confirming-orders)). Upstream
   places them straight away.
+- **Sign-in.** The HTTP transports can require OAuth sign-in, with an audit log
+  of who called which tool (see [Sign-in (OAuth)](#sign-in-oauth)).
 - **Extra settings.** `TRADING_API_URL`, `ALPACA_CONFIRM_ORDERS`,
-  `ALPACA_MCP_CONFIRM_KEY`, `--log-messages`, `--allowed-hosts` and
-  `--allowed-origins` exist only in this port.
+  `ALPACA_MCP_CONFIRM_KEY`, `--log-messages`, `--allowed-hosts`,
+  `--allowed-origins`, `--auth-issuer`, `--public-url` and `--auth-jwks-url` exist
+  only in this port.
 
 ## Development
 
 ```bash
 go test ./...          # unit tests: specs ↔ toolsets ↔ registry, tool construction, requests
 go vet ./...
+make test              # the Go tests with -race, plus the authorization server's typecheck and e2e
 ```
 
 The tests need no network or credentials. Alpaca's API is faked with `httptest`,
-and the documentation MCP with an in-process fake.
+and the documentation MCP with an in-process fake. Sign-in tests sign their own
+tokens with a test key (`internal/signin/signintest`).
+
+The authorization server's end-to-end test (`cd authserver && npm test`) starts it
+on a temporary database, builds and starts the Go server, and runs the whole flow
+over HTTP: password sign-in, consent, the PKCE code exchange, a tool call with the
+token, refresh, and removal. It uses a client stored in the test database, because
+CIMD client IDs must be public HTTPS URLs. Real CIMD and Google sign-in are checked
+by hand.
 
 ### Syncing the OpenAPI specs
 
@@ -473,6 +719,12 @@ internal/alpacamcp/
   messagelog.go             --log-messages JSON interaction log
   httpguard.go              Host/Origin protection for HTTP transports
   specs/                    embedded Alpaca OpenAPI specs
+internal/signin/            OAuth sign-in: token verifier, resource metadata, audit log
+authserver/                 the authorization server (Better Auth, TypeScript)
+  src/auth.ts               Better Auth setup: CIMD, consent, Google, token lifetime
+  src/server.ts src/pages.ts HTTP server, sign-in and consent pages
+  src/users.ts              npm run users -- add|remove|list
+scripts/up.sh               runs both servers for make up
 ```
 
 ## License

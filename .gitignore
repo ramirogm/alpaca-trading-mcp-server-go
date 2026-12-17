@@ -3,3 +3,6 @@
 *.test
 *.out
 /opencode-messages.json
+authserver/node_modules/
+authserver/data/
+authserver/.env

@@ -1,0 +1,47 @@
+# The MCP server with sign-in, for machines with Docker:
+#
+#   docker compose up --build
+#   docker compose exec authserver npx tsx src/users.ts add you@example.com
+#
+# Alpaca keys come from .env in this directory. Google sign-in is on when
+# GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set (in the shell or .env).
+#
+# The MCP server shares the authorization server's network namespace, so
+# http://localhost:3000 means the same server to the MCP client, to your
+# browser and to the MCP server checking tokens: the issuer in a token is the
+# issuer the MCP server expects, with no http:// hop between containers.
+services:
+  authserver:
+    build: ./authserver
+    environment:
+      AUTH_URL: http://localhost:3000
+      MCP_RESOURCE_URL: http://localhost:8000/mcp
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    ports:
+      # Both servers' ports are published here, because mcp uses this
+      # service's network. Loopback only: put a TLS proxy in front to expose
+      # them (see "Exposing it on a network" in the README).
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - authdata:/app/data
+    restart: unless-stopped
+
+  mcp:
+    build: .
+    network_mode: "service:authserver"
+    depends_on:
+      - authserver
+    env_file: .env
+    command:
+      - --transport=streamable-http
+      - --host=0.0.0.0
+      - --port=8000
+      - --allowed-hosts=localhost,127.0.0.1
+      - --auth-issuer=http://localhost:3000/api/auth
+      - --public-url=http://localhost:8000/mcp
+    restart: unless-stopped
+
+volumes:
+  authdata:

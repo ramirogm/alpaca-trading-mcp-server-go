@@ -239,6 +239,18 @@ The HTTP transports have **no authentication** of their own, and anyone who can
 reach the port can trade with your keys. Expose them only behind an authenticating
 proxy, or on a trusted network.
 
+On `SIGTERM` or `Ctrl-C` the server shuts down gracefully, within 20 seconds:
+
+- It stops accepting connections.
+- It ends open event streams, so clients see a clean close and reconnect.
+  - `subscriptions/listen` streams end with their closing response.
+  - The GET streams of older clients end when their sessions close.
+- It lets tool calls already running finish.
+
+20 seconds fits inside the 30 seconds that ECS and Kubernetes allow before they
+kill a container. Behind a load balancer, set its connection-draining delay to
+about the same time.
+
 ## Confirming orders
 
 Before a tool that moves money runs, the server asks **the person** (not the model)

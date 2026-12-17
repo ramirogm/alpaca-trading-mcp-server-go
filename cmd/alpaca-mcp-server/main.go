@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -118,6 +119,8 @@ func run(args []string) error {
 		return server.Run(ctx, &mcp.StdioTransport{})
 	}
 
+	listens := newListenStreams()
+	server.AddReceivingMiddleware(listens.middleware)
 	getServer := func(*http.Request) *mcp.Server { return server }
 	guard := alpacamcp.NewHostOriginGuard(*host,
 		alpacamcp.SplitCSV(*allowedHosts), alpacamcp.SplitCSV(*allowedOrigins))
@@ -153,10 +156,121 @@ func run(args []string) error {
 		}
 		return err
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return httpServer.Shutdown(shutdownCtx)
+		logger.Info("shutting down", "timeout", shutdownTimeout)
+		return shutdown(httpServer, server, listens, shutdownTimeout, logger)
 	}
+}
+
+// shutdownTimeout bounds a graceful shutdown. It stays under the 30 seconds
+// that ECS and Kubernetes wait between SIGTERM and SIGKILL by default.
+const shutdownTimeout = 20 * time.Second
+
+// shutdown stops an HTTP transport gracefully.
+//
+// http.Server.Shutdown alone is not enough: it waits for connections to go
+// idle, and a long-lived stream never does, so the process would exit with
+// those streams cut. The streams are:
+//
+//   - subscriptions/listen (protocol 2026-07-28, stateless HTTP). Each is
+//     ended through listens, so its handler returns and the client gets the
+//     subscriptions/listen result: a clean end, after which it reconnects
+//     elsewhere. Its one-request session then closes by itself.
+//   - the standalone GET stream of a stateful session (protocol 2025-11-25
+//     and earlier, and the SSE transport). Those sessions are closed.
+//
+// Shutdown runs throughout: it stops new connections at once and returns
+// when every request has finished, including tool calls already running.
+// Whatever is still open at the timeout is closed by force.
+func shutdown(httpServer *http.Server, server *mcp.Server, listens *listenStreams, timeout time.Duration, logger *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { done <- httpServer.Shutdown(ctx) }()
+
+	if n := listens.endAll(); n > 0 {
+		logger.Info("ended subscriptions/listen streams", "count", n)
+	}
+
+	// Closing a stateless session here instead would race with its listen
+	// handler: the SDK marks the session closed before the result is
+	// written, and the result is dropped. Stateless sessions have no ID.
+	var stateful []*mcp.ServerSession
+	for ss := range server.Sessions() {
+		if ss.ID() != "" {
+			stateful = append(stateful, ss)
+		}
+	}
+	for _, ss := range stateful {
+		go func() {
+			if err := ss.Close(); err != nil {
+				logger.Debug("closing MCP session", "id", ss.ID(), "error", err)
+			}
+		}()
+	}
+	if len(stateful) > 0 {
+		logger.Info("closed MCP sessions", "count", len(stateful))
+	}
+
+	err := <-done
+	if errors.Is(err, context.DeadlineExceeded) {
+		logger.Warn("graceful shutdown timed out; closing remaining connections", "timeout", timeout)
+		return httpServer.Close()
+	}
+	return err
+}
+
+// listenStreams lets shutdown end open subscriptions/listen requests. The
+// SDK's listen handler waits until its context is done and then returns the
+// subscriptions/listen result, so the middleware gives each listen a context
+// that endAll can cancel.
+type listenStreams struct {
+	mu      sync.Mutex
+	next    int
+	cancels map[int]context.CancelFunc
+	ending  bool
+}
+
+func newListenStreams() *listenStreams {
+	return &listenStreams{cancels: map[int]context.CancelFunc{}}
+}
+
+func (l *listenStreams) middleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method != "subscriptions/listen" {
+			return next(ctx, method, req)
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		l.mu.Lock()
+		if l.ending {
+			// A listen that arrives during shutdown is acknowledged and
+			// ended at once.
+			cancel()
+		}
+		id := l.next
+		l.next++
+		l.cancels[id] = cancel
+		l.mu.Unlock()
+		defer func() {
+			l.mu.Lock()
+			delete(l.cancels, id)
+			l.mu.Unlock()
+		}()
+		return next(ctx, method, req)
+	}
+}
+
+// endAll ends every open listen stream, and any opened from now on, and
+// returns how many were open.
+func (l *listenStreams) endAll() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ending = true
+	for _, cancel := range l.cancels {
+		cancel()
+	}
+	return len(l.cancels)
 }
 
 // openMessageLog opens the --log-messages destination: "-" or "stderr" for

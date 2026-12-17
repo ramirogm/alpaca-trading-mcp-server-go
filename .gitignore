@@ -2,3 +2,4 @@
 .env
 *.test
 *.out
+/opencode-messages.json

@@ -97,13 +97,14 @@ func run(args []string) error {
 	}
 
 	opts := alpacamcp.Options{Logger: logger}
+	var msgLog *alpacamcp.MessageLog
 	if *logMessages != "" {
 		w, closeLog, err := openMessageLog(*logMessages)
 		if err != nil {
 			return fmt.Errorf("opening --log-messages: %w", err)
 		}
 		defer closeLog()
-		opts.MessageLog = w
+		msgLog = alpacamcp.NewMessageLog(w)
 		logger.Info("logging every MCP message as JSON (may include account data)", "to", *logMessages)
 	}
 
@@ -116,7 +117,11 @@ func run(args []string) error {
 	defer stop()
 
 	if *transport == "stdio" {
-		return server.Run(ctx, &mcp.StdioTransport{})
+		var t mcp.Transport = &mcp.StdioTransport{}
+		if msgLog != nil {
+			t = msgLog.Transport(t)
+		}
+		return server.Run(ctx, t)
 	}
 
 	listens := newListenStreams()
@@ -127,17 +132,22 @@ func run(args []string) error {
 
 	mux := http.NewServeMux()
 	var path string
+	var handler http.Handler
 	if *transport == "streamable-http" {
 		path = "/mcp"
 		// The guard replaces the SDK's own localhost check, which would
 		// otherwise reject allowed non-loopback hosts behind a local proxy.
-		mux.Handle(path, guard.Wrap(mcp.NewStreamableHTTPHandler(getServer,
-			&mcp.StreamableHTTPOptions{DisableLocalhostProtection: true})))
+		handler = mcp.NewStreamableHTTPHandler(getServer,
+			&mcp.StreamableHTTPOptions{DisableLocalhostProtection: true})
 	} else {
 		path = "/sse"
-		mux.Handle(path, guard.Wrap(mcp.NewSSEHandler(getServer,
-			&mcp.SSEOptions{DisableLocalhostProtection: true})))
+		handler = mcp.NewSSEHandler(getServer, &mcp.SSEOptions{DisableLocalhostProtection: true})
 	}
+	if msgLog != nil {
+		// Inside the guard, so refused requests are not logged.
+		handler = msgLog.Handler(handler)
+	}
+	mux.Handle(path, guard.Wrap(handler))
 
 	addr := net.JoinHostPort(*host, strconv.Itoa(*port))
 	if *allowedHosts == "" && (*host == "0.0.0.0" || *host == "::") {

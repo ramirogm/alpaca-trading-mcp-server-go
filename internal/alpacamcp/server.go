@@ -3,7 +3,6 @@ package alpacamcp
 import (
 	"encoding/base64"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -24,9 +23,6 @@ type Options struct {
 	Now func() time.Time
 	// Logger receives warnings. Default: slog.Default().
 	Logger *slog.Logger
-	// MessageLog, when set, receives every MCP message as indented JSON
-	// (see messagelog.go).
-	MessageLog io.Writer
 }
 
 // NewServer builds the MCP server: generated tools for every allowlisted
@@ -57,9 +53,6 @@ func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 	specOps := ActiveOperations(active)
 
 	server := mcp.NewServer(&mcp.Implementation{Name: ServerName, Title: ServerName, Version: Version}, nil)
-	if opts.MessageLog != nil {
-		installMessageLog(server, opts.MessageLog, time.Now)
-	}
 
 	clients := map[string]*apiClient{
 		SpecTrading:    newAPIClient(cfg.TradingURL(), cfg, opts.HTTPClient),

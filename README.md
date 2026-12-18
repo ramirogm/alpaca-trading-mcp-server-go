@@ -335,11 +335,15 @@ gives the order. The output is a stream of objects that `jq` reads as is:
 jq -c '{seq, direction, kind, method}' /tmp/alpaca-mcp-messages.json
 ```
 
-Messages are logged as the SDK hands them to the server, not as raw bytes. So the
-`resultType` field that 2026-07-28 clients see on the wire isn't shown. Over stdio,
-never log to stdout: stdout carries the protocol. The log contains tool results,
-including account data, so keep it private. Alpaca API keys never travel in MCP
-messages, so they never appear in it.
+Messages are logged as they were on the wire, including fields the SDK adds after
+the tools run, such as `resultType` and `_meta.serverInfo` for 2026-07-28 clients.
+Over stdio they come from the transport. Over HTTP they come from request bodies and
+response streams, and headers are never logged. A response's `method` and
+`duration_ms` are filled in by matching its `id` to the request.
+
+Over stdio, never log to stdout: stdout carries the protocol. The log contains tool
+results, including account data, so keep it private. Alpaca API keys never travel in
+MCP messages, so they never appear in it.
 
 ## Available tools
 

@@ -146,6 +146,9 @@ func (g *confirmGate) ask(ctx context.Context, tool string, args map[string]any,
 		title = "Confirm"
 	}
 	return &mcp.CallToolResult{
+		// The SDK always writes a content field. An empty list keeps it a
+		// valid array; nil would put "content": null on the wire.
+		Content: []mcp.Content{},
 		InputRequests: mcp.InputRequestMap{
 			confirmInputID: &mcp.ElicitParams{
 				Mode:    "form",

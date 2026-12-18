@@ -120,7 +120,9 @@ func accept() *mcp.ElicitResult {
 }
 
 // connectWith is connect with client and session options.
-func connectWith(t *testing.T, cfg Config, opts Options, copts *mcp.ClientOptions, sopts *mcp.ClientSessionOptions) *mcp.ClientSession {
+// connectWith connects a client to a new server over in-memory transports.
+// wrap, if given, wraps the server's transport (for the message log).
+func connectWith(t *testing.T, cfg Config, opts Options, copts *mcp.ClientOptions, sopts *mcp.ClientSessionOptions, wrap ...func(mcp.Transport) mcp.Transport) *mcp.ClientSession {
 	t.Helper()
 	if opts.Now == nil {
 		opts.Now = func() time.Time { return fixedNow }
@@ -134,7 +136,11 @@ func connectWith(t *testing.T, cfg Config, opts Options, copts *mcp.ClientOption
 	}
 	ctx := context.Background()
 	ct, st := mcp.NewInMemoryTransports()
-	ss, err := srv.Connect(ctx, st, nil)
+	var serverTransport mcp.Transport = st
+	for _, w := range wrap {
+		serverTransport = w(serverTransport)
+	}
+	ss, err := srv.Connect(ctx, serverTransport, nil)
 	if err != nil {
 		t.Fatalf("server connect: %v", err)
 	}

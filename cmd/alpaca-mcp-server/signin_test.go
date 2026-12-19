@@ -18,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/alpacamcp"
+	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/analytics"
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin"
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin/signintest"
 )
@@ -58,6 +59,11 @@ func newFakeAlpaca(t *testing.T) *fakeAlpaca {
 			_, _ = io.WriteString(w, `{"id":"o-1","status":"accepted"}`)
 			return
 		}
+		if strings.Contains(r.URL.Path, "FAILME") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"no such asset"}`)
+			return
+		}
 		_, _ = io.WriteString(w, `{"account_number":"PA-TEST","status":"ACTIVE","cash":"1000"}`)
 	}))
 	t.Cleanup(f.Close)
@@ -78,9 +84,17 @@ type signedInServer struct {
 	logs     *syncBuffer // slog output (audit lines)
 	messages *syncBuffer // --log-messages output
 	alpaca   *fakeAlpaca
+
+	closeAnalytics func() // sends the queued events
 }
 
 func startServer(t *testing.T, iss *signintest.Issuer, stateless bool) *signedInServer {
+	t.Helper()
+	return startServerWith(t, iss, stateless, analytics.Config{})
+}
+
+// startServerWith is startServer with analytics configured.
+func startServerWith(t *testing.T, iss *signintest.Issuer, stateless bool, ac analytics.Config) *signedInServer {
 	t.Helper()
 	s := &signedInServer{logs: &syncBuffer{}, messages: &syncBuffer{}, alpaca: newFakeAlpaca(t)}
 	logger := slog.New(slog.NewTextHandler(s.logs, nil))
@@ -91,6 +105,11 @@ func startServer(t *testing.T, iss *signintest.Issuer, stateless bool) *signedIn
 	if err != nil {
 		t.Fatal(err)
 	}
+	if s.closeAnalytics, err = analytics.Install(server, ac, "alpaca", "test", logger); err != nil {
+		t.Fatal(err)
+	}
+	s.closeAnalytics = sync.OnceFunc(s.closeAnalytics)
+	t.Cleanup(s.closeAnalytics)
 	msgLog := alpacamcp.NewMessageLog(s.messages)
 	// Bind first so the resource URL is known.
 	var handler http.Handler

@@ -175,6 +175,9 @@ docker build -t alpaca-mcp-server-go .
 | `ALPACA_MCP_AUTH_ISSUER`     | No       | off                           | Same as `--auth-issuer`; see [Sign-in](#sign-in-oauth)            |
 | `ALPACA_MCP_PUBLIC_URL`      | No       | `http://localhost:<port>/mcp` | Same as `--public-url`                                            |
 | `ALPACA_MCP_AUTH_JWKS_URL`   | No       | `<issuer>/jwks`               | Same as `--auth-jwks-url`                                         |
+| `ALPACA_MCP_POSTHOG_TOKEN`   | No       | off                           | PostHog project token; turns on [usage analytics](#usage-analytics-posthog) |
+| `ALPACA_MCP_POSTHOG_HOST`    | No       | `https://us.i.posthog.com`    | PostHog host; use `https://eu.i.posthog.com` for an EU project     |
+| `ALPACA_MCP_POSTHOG_PAYLOADS` | No      | `false`                       | Also send tool arguments, results and error text to PostHog       |
 | `PORT`                       | No       | `8000`                        | Default HTTP port                                                 |
 
 ### Toolset filtering
@@ -579,6 +582,41 @@ Over stdio, never log to stdout: stdout carries the protocol. The log contains t
 results, including account data, so keep it private. Alpaca API keys never travel in
 MCP messages, so they never appear in it.
 
+## Usage analytics (PostHog)
+
+The server can send an event to [PostHog](https://posthog.com/docs/mcp-analytics)
+for each tool call, over any transport. It is off until you set a project token, in the
+client's `env` block or the `--env-file`:
+
+```bash
+ALPACA_MCP_POSTHOG_TOKEN=phc_...
+ALPACA_MCP_POSTHOG_HOST=https://eu.i.posthog.com   # only for an EU project
+```
+
+PostHog's usual `POSTHOG_PROJECT_TOKEN` is ignored, so a token exported for another
+project doesn't turn this on.
+
+| Sent                                                                    | When                                |
+| ----------------------------------------------------------------------- | ----------------------------------- |
+| Tool name and description, duration, success or failure, session ID     | always                              |
+| MCP client's name, version and user agent; this machine's OS version     | always                              |
+| The agent's stated reason for the call and its model                    | always                              |
+| The signed-in person's ID (not their email)                             | with [sign-in](#sign-in-oauth) on   |
+| Whether the person was asked to confirm, and accepted or declined       | always                              |
+| Tool arguments, results, error text, the text of confirmation prompts   | `ALPACA_MCP_POSTHOG_PAYLOADS=true`  |
+
+**The stated reason is free text.** To collect it, every tool gets a required `context`
+argument and an optional `llm_model` one, removed again before the tool runs. An agent
+may mention a symbol or a quantity there ("Buying 10 AAPL for the user") even with
+payloads off. These arguments never affect [confirmations](#confirming-orders).
+
+With payloads on, account balances, positions and orders go to PostHog. Alpaca keys,
+sign-in tokens and HTTP `Authorization` headers are never sent.
+
+Events are sent in the background and flushed on shutdown, for up to 5 seconds. If
+PostHog can't be reached, the server logs a warning and tools keep working. In
+PostHog, filter the activity feed for `$mcp_tool_call`.
+
 ## Available tools
 
 <details><summary><b>Account</b></summary>
@@ -668,8 +706,8 @@ MCP messages, so they never appear in it.
   of who called which tool (see [Sign-in (OAuth)](#sign-in-oauth)).
 - **Extra settings.** `TRADING_API_URL`, `ALPACA_CONFIRM_ORDERS`,
   `ALPACA_MCP_CONFIRM_KEY`, `--log-messages`, `--allowed-hosts`,
-  `--allowed-origins`, `--auth-issuer`, `--public-url` and `--auth-jwks-url` exist
-  only in this port.
+  `--allowed-origins`, `--auth-issuer`, `--public-url`, `--auth-jwks-url` and the
+  `ALPACA_MCP_POSTHOG_*` variables exist only in this port.
 
 ## Development
 
@@ -719,6 +757,7 @@ internal/alpacamcp/
   messagelog.go             --log-messages JSON interaction log
   httpguard.go              Host/Origin protection for HTTP transports
   specs/                    embedded Alpaca OpenAPI specs
+internal/analytics/         optional PostHog usage analytics
 internal/signin/            OAuth sign-in: token verifier, resource metadata, audit log
 authserver/                 the authorization server (Better Auth, TypeScript)
   src/auth.ts               Better Auth setup: CIMD, consent, Google, token lifetime

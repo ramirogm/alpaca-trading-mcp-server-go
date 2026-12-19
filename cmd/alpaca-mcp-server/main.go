@@ -21,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/alpacamcp"
+	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/analytics"
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin"
 )
 
@@ -130,6 +131,19 @@ func run(args []string) error {
 	server, err := alpacamcp.NewServer(cfg, opts)
 	if err != nil {
 		return err
+	}
+
+	analyticsCfg, err := analytics.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	closeAnalytics, err := analytics.Install(server, analyticsCfg, alpacamcp.ServerName, alpacamcp.Version, logger)
+	if err != nil {
+		return fmt.Errorf("analytics: %w", err)
+	}
+	defer closeAnalytics() // after the transports have shut down
+	if analyticsCfg.Token != "" {
+		logger.Info("sending tool-call analytics to PostHog", "arguments_and_results", analyticsCfg.Payloads)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

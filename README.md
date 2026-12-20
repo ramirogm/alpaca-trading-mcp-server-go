@@ -15,6 +15,285 @@ Python runtime. It is built on the official
 > to trade real money. Order tools are marked `destructiveHint: true` so clients can
 > ask for confirmation.
 
+## Showcase
+
+A tour of what the server can do, with steps to try each feature on a **paper**
+account.
+
+| Feature | Try it in | Step |
+|---|---|---|
+| Account, market and options data in plain language | any client | [1](#1-get-data-from-opencode) |
+| Stock, option and crypto orders | any client | [2](#2-buy-a-stock-from-opencode) |
+| The server asks you to confirm an order in a form | OpenCode, Claude Code | [3](#3-confirm-orders-in-a-form-elicitation) |
+| You approve an order on a web page, after signing in | OpenCode, Claude Code | [4](#4-approve-orders-on-a-web-page) |
+| Interactive portfolio and option chain inside the chat | VS Code | [5](#5-interactive-views-in-vs-code-mcp-app) |
+| One local server shared by several clients, with sign-in | all of them | [6](#6-add-the-local-http-server-to-each-client) |
+
+### Before you start
+
+You need Go, Node 22.12 or later, and
+[paper API keys](https://app.alpaca.markets/) from Alpaca.
+
+1. Create `.env` from the example, then put your paper keys in it. Keep
+   `ALPACA_PAPER_TRADE=true`.
+
+   ```bash
+   cp -n .env.example .env
+   ```
+
+2. Start the servers, and leave them running:
+
+   ```bash
+   make up
+   ```
+
+3. In another terminal, add yourself as a user. It asks for a password of 12 or more
+   characters:
+
+   ```bash
+   cd authserver && npm run users -- add you@example.com
+   ```
+
+The MCP server is now at `http://localhost:8000/mcp`. After any change to `.env`, stop
+`make up` with Ctrl-C and start it again.
+
+### 1. Get data from OpenCode
+
+1. [Add the server to OpenCode](#add-it-to-opencode) and sign in.
+2. Check that it is connected:
+
+   ```bash
+   opencode mcp list
+   ```
+
+3. Start `opencode` and ask, for example:
+   - "How much buying power do I have in Alpaca?"
+   - "What are the latest price and today's change for NVDA and AAPL?"
+   - "Show my open positions and which one is losing the most."
+   - "List AAPL calls expiring next month near the current price."
+
+**What to expect:** OpenCode calls tools such as `get_account_info` and
+`get_stock_snapshot`, then answers from their results. These tools only read, so
+nothing asks for confirmation. The `make up` terminal shows a `tool call` line for each
+one, with your email and the client.
+
+### 2. Buy a stock from OpenCode
+
+1. Ask: "Buy 1 share of NVDA at market on my Alpaca paper account."
+2. The server asks you to confirm before it sends anything, in a form
+   ([step 3](#3-confirm-orders-in-a-form-elicitation)) or on a web page
+   ([step 4](#4-approve-orders-on-a-web-page)). Check that it says **PAPER**, then
+   confirm.
+3. Ask: "What is the status of that order?" It also appears in the
+   [Alpaca dashboard](https://app.alpaca.markets/), under the paper account.
+
+Outside market hours, the order is accepted and waits for the next session. To undo
+that, ask: "Cancel that order."
+
+### 3. Confirm orders in a form (elicitation)
+
+*Elicitation* is how an MCP server asks the person, not the model, for input.
+Confirming orders this way is **on by default**. Check that `.env` has neither of these
+lines, because the first turns confirmation off and the second moves it to a web page:
+
+```bash
+ALPACA_CONFIRM_ORDERS=false
+ALPACA_MCP_WEB_APPROVAL=true
+```
+
+To test it:
+
+1. Ask for an order, as in step 2. The client shows a form with a summary and a
+   checkbox:
+
+   ```
+   [PAPER] Buy 1 NVDA at market (time in force: day).
+   Estimated cost about $141.03 (last trade $141.03).
+   ```
+
+2. Decline it first. The tool returns an error saying that nothing was sent to Alpaca.
+3. Ask again, tick the box and submit. The order is placed.
+
+> **Warning:** a client that can't show forms places the order **without asking**, and
+> the server only logs `tool ran without human confirmation`. Use the web page in step 4
+> if you need every order approved.
+
+More detail: [Confirming orders](#confirming-orders).
+
+### 4. Approve orders on a web page
+
+Here you decide on a page served by the MCP server, so the client can't answer for you.
+It needs sign-in, which `make up` turns on.
+
+1. Add this to `.env`, then restart `make up`:
+
+   ```bash
+   ALPACA_MCP_WEB_APPROVAL=true
+   ```
+
+2. Ask for an order, as in step 2. The client shows a link to the approval page.
+3. Open the link and sign in if asked. The page shows whether the account is paper or
+   live, the order, the current price and which client asked.
+4. Approve or reject it, then go back to the client. OpenCode continues by itself;
+   in other clients you may have to confirm that you are done.
+
+To test the safeguards, reject an order, or leave one undecided for 5 minutes: neither
+reaches Alpaca. If a client doesn't show the link, open
+[`http://localhost:8000/approvals`](http://localhost:8000/approvals), approve the order
+there, and ask the agent to try again.
+
+More detail: [Approving orders on a web page](#approving-orders-on-a-web-page).
+
+### 5. Interactive views in VS Code (MCP App)
+
+1. [Add the server to VS Code](#add-it-to-vs-code) and sign in.
+2. Open Copilot Chat in agent mode and ask: "Show my Alpaca portfolio." The view shows
+   your account value over time, buying power, and positions you can sort.
+3. Ask: "Show me the AAPL option chain." Change the expiration, filter by delta, spread
+   or volume, and click a contract to see its Greeks, cost and break-even.
+4. With a contract selected, click **Ask about this contract**, or ask "what is the most
+   I could lose on this one?" The model knows which contract you picked.
+
+If you only get text, check that the VS Code setting `chat.mcp.apps.enabled` is on. The
+views can't place orders. Without a paid options data plan, Alpaca's option prices are
+delayed and indicative.
+
+More detail: [Interactive views](#interactive-views-mcp-apps).
+
+### 6. Add the local HTTP server to each client
+
+`make up` must be running. Use `http://localhost:8000/mcp` exactly, not `127.0.0.1`,
+because sign-in is tied to that address. The first time, each client opens a browser to
+sign in with the user you added. Check the client's name on the consent screen, then
+approve.
+
+If a client already has an `alpaca` entry that starts the binary itself (stdio), disable
+it. That copy has its own settings and doesn't use the approval page.
+
+#### Add it to OpenCode
+
+Add this to `~/.config/opencode/opencode.json`, or to `opencode.json` in a project:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "alpaca": { "type": "remote", "url": "http://localhost:8000/mcp", "enabled": true }
+  }
+}
+```
+
+If sign-in doesn't start by itself:
+
+```bash
+opencode mcp auth alpaca
+```
+
+#### Add it to VS Code
+
+1. Open the Command Palette and run **MCP: Add Server**.
+2. Choose **HTTP**, enter `http://localhost:8000/mcp`, and name it `alpaca`.
+3. Sign in when the browser opens. To check the server or see its log, run
+   **MCP: List Servers**.
+
+Or put it in `.vscode/mcp.json` in a project:
+
+```json
+{
+  "servers": {
+    "alpaca": { "type": "http", "url": "http://localhost:8000/mcp" }
+  }
+}
+```
+
+#### Add it to Claude Desktop
+
+**Recommended: run the binary over stdio.** Claude Desktop starts the server itself. You
+get the same tools and interactive views, without sign-in or the approval page. Build it
+with `make build`, then open **Settings > Developer > Edit Config** and add:
+
+```json
+{
+  "mcpServers": {
+    "alpaca": {
+      "command": "/absolute/path/to/bin/alpaca-mcp-server",
+      "args": ["--env-file", "/absolute/path/to/claude-desktop.env"]
+    }
+  }
+}
+```
+
+Quit Claude Desktop completely and open it again after editing the file.
+
+Use a separate env file with only your keys and `ALPACA_PAPER_TRADE=true`. The server
+refuses to start over stdio if the file has `ALPACA_MCP_WEB_APPROVAL=true`. We haven't
+confirmed that Claude Desktop shows the form from step 3, and without it orders are
+placed unasked. To leave out the tools that place orders, add
+`ALPACA_TOOLSETS=account,assets,stock-data,options-data` to the file. That also removes
+the portfolio view, which needs the `trading` toolset.
+
+**Over HTTP: use a tunnel.** Claude Desktop can't add `http://localhost:8000/mcp`
+directly. Its custom connectors connect from Anthropic's servers, which need a public
+HTTPS address. A tunnel such as [ngrok](https://ngrok.com) or
+[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
+gives your local server one. We haven't tested this setup.
+
+1. Open two tunnels, one for the MCP server and one for sign-in, for example:
+
+   ```bash
+   ngrok http 8000
+   ```
+
+   ```bash
+   ngrok http 3000
+   ```
+
+2. Start the servers with the public addresses. Replace the two host names with the
+   ones your tunnels print:
+
+   ```bash
+   ALPACA_MCP_PUBLIC_URL=https://mcp-example.ngrok.app/mcp \
+   AUTH_URL=https://auth-example.ngrok.app \
+   ALPACA_MCP_ALLOWED_HOSTS=mcp-example.ngrok.app \
+   make up
+   ```
+
+3. In Claude Desktop, open **Settings > Connectors**, add a custom connector with the URL
+   `https://mcp-example.ngrok.app/mcp`, and sign in.
+
+Keep sign-in on, and preferably web approval too: anyone who finds the address can reach
+the server. Claude must also be able to register as a client. Sign-in here accepts only
+clients with a [CIMD](#sign-in-oauth) document, so if Claude's connector can't use one,
+sign-in fails. Close the tunnels when you are done.
+
+#### Add it to ChatGPT desktop
+
+The ChatGPT desktop app shares its MCP settings with Codex, in `~/.codex/config.toml`.
+ChatGPT on the web can't reach a local server. We haven't tested these steps yet.
+
+1. Add the server to that file:
+
+   ```toml
+   [mcp_servers.alpaca]
+   url = "http://localhost:8000/mcp"
+   default_tools_approval_mode = "prompt"
+   ```
+
+   The last line makes the app ask before every Alpaca tool call.
+
+2. Sign in. `codex` comes with the app, so on macOS you can run:
+
+   ```bash
+   /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex mcp login alpaca
+   ```
+
+3. Restart the app and ask for your Alpaca account information.
+
+Turn on [web approval](#4-approve-orders-on-a-web-page) before you let it place orders:
+we haven't confirmed that the app shows the form from step 3. Codex doesn't open
+`http://` approval links, so use the `/approvals` page, or set up
+[HTTPS](#approving-orders-on-a-web-page).
+
 ## How it works
 
 The Go port follows the upstream architecture:

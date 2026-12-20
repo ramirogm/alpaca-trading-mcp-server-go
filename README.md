@@ -15,6 +15,29 @@ Python runtime. It is built on the official
 > to trade real money. Order tools are marked `destructiveHint: true` so clients can
 > ask for confirmation.
 
+## What this project adds
+
+On top of upstream's tools, this port adds features for letting an AI assistant
+near a trading account more safely, and for sharing one server between people and
+clients. All of them are optional, except order confirmation, which is on by default.
+
+| Feature | What it does | Turn it on |
+|---|---|---|
+| [Order confirmation](#confirming-orders) | Before an order, a replacement, a close or an exercise, the client shows **you** a form with a plain-language summary and a cost estimate. Nothing reaches Alpaca until you confirm. The answer is checked by the server, so the model can't confirm for you or reuse an approval for another order | On by default; `ALPACA_CONFIRM_ORDERS=false` turns it off |
+| [Approval on a web page](#approving-orders-on-a-web-page) | You approve or reject each order on a page served by this server, after signing in, so the client can't answer for you either. An approval is for one exact call and expires after 5 minutes | `ALPACA_MCP_WEB_APPROVAL=true`, with sign-in |
+| [Sign-in (OAuth)](#sign-in-oauth) | The HTTP server only answers people you added, signed in with a password or Google. Clients such as Claude Code, OpenCode, VS Code and Codex sign in by themselves, and you approve each client once | `make up` |
+| [Audit log](#audit-log) | One line per tool call: who, through which client, and the outcome | With sign-in |
+| [Interactive views](#interactive-views-mcp-apps) | A portfolio dashboard and an option chain explorer inside the chat, in clients with MCP Apps support such as VS Code. Read-only, and the bulky data stays out of the model's context | Always available |
+| [Message log](#logging-client-interactions) | Every MCP message in both directions as JSON, to see exactly what a client does | `--log-messages` |
+| [Usage analytics](#usage-analytics-posthog) | One PostHog event per tool call: which tools are used, how long they take, and why the agent called them | `ALPACA_MCP_POSTHOG_TOKEN` |
+| [Safer HTTP serving](#http-transports) | Protection against DNS rebinding and cross-site requests, and a graceful shutdown that lets running calls finish | Always on |
+| One-command setup | `make up` runs the MCP server and the sign-in server together; Docker Compose does the same in containers | [Start it](#start-it) |
+
+It also fixes small differences in behavior, such as errors that set `isError` and
+exact decimal numbers: see
+[Differences from the Python server](#differences-from-the-python-server).
+The [Showcase](#showcase) below shows how to try each feature.
+
 ## Showcase
 
 A tour of what the server can do, with steps to try each feature on a **paper**

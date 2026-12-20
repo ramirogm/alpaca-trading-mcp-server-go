@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Option chain</title>
+<style>
+/*{{shared.css}}*/
+.filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 10px; }
+.filters label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink2); }
+.filters input { width: 64px; padding: 4px 6px; }
+th, td { padding: 4px 8px; text-align: center; }
+thead tr:first-child th { font-weight: 600; color: var(--ink); }
+thead { position: sticky; top: 0; z-index: 1; background: var(--bg); }
+th { position: static; }
+@media (max-width: 420px) { th, td { padding: 4px 5px; font-size: 13px; } }
+td.strike { font-weight: 600; background: var(--bg2); }
+td.side { cursor: pointer; }
+td.itm { background: color-mix(in srgb, var(--series) 9%, var(--bg)); }
+td.off { color: color-mix(in srgb, var(--ink2) 45%, var(--bg)); }
+td.sel { background: color-mix(in srgb, var(--series) 28%, var(--bg)); color: var(--ink); }
+td button { border: 0; background: none; padding: 0 2px; font-size: inherit; font-variant-numeric: tabular-nums; color: inherit; }
+td button:hover { background: none; text-decoration: underline; }
+tr.price td { padding: 2px 8px; font-size: 12px; border-top: 1.5px solid var(--series); border-bottom: 1.5px solid var(--series); }
+.key { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px;
+  border: 1px solid var(--axis); background: color-mix(in srgb, var(--series) 9%, var(--bg)); }
+#detail { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-top: 12px; }
+#detail h2 { margin: 0; }
+#detail .tiles { grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); }
+#detail .tiles dd { font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Option chain</h1><span id="price"></span><span class="grow"></span>
+  <span id="updated" class="muted small" role="status"></span>
+  <button id="refresh" type="button" disabled>Refresh</button>
+</header>
+<div id="error" class="notice" role="alert" hidden></div>
+<p id="loading" class="muted">Loading the option chain…</p>
+<main id="main" hidden>
+  <div class="filters">
+    <label>Expires <select id="expiration"></select></label>
+    <span class="seg" id="sides" role="group" aria-label="Contract type"></span>
+    <label>Strikes <select id="near">
+      <option value="8">8 each side</option><option value="15">15 each side</option><option value="">All</option>
+    </select></label>
+  </div>
+  <div class="filters">
+    <label>Delta from <input id="deltaMin" type="number" min="0" max="1" step="0.05" placeholder="0"></label>
+    <label>to <input id="deltaMax" type="number" min="0" max="1" step="0.05" placeholder="1"></label>
+    <label>Spread at most <input id="spreadMax" type="number" min="0" step="1" placeholder="any"> %</label>
+    <label>Volume at least <input id="volumeMin" type="number" min="0" step="10" placeholder="0"></label>
+    <button id="clear" type="button">Clear filters</button>
+  </div>
+  <div class="scroll" id="box"><table>
+    <thead id="head"></thead><tbody id="rows"></tbody>
+  </table></div>
+  <p id="none" class="notice" hidden></p>
+  <p class="muted small"><span class="key"></span>In the money. <span id="count" role="status"></span></p>
+  <section id="detail" aria-live="polite" hidden></section>
+</main>
+<script>
+/*{{shared.js}}*/
+
+const MAX_PAGES = 10; // of 1,000 contracts, for one expiration
+let symbol = "", spot = null, contracts = [], selected = null, side = "both", loading = 0;
+
+// parse reads a contract symbol: root, YYMMDD, C or P, strike in thousandths.
+function parse(occ, s) {
+  const m = /^([A-Z0-9.]{1,6})(\d\d)(\d\d)(\d\d)([CP])(\d{8})$/.exec(occ);
+  if (!m) return null;
+  const bid = num(s?.latestQuote?.bp), ask = num(s?.latestQuote?.ap);
+  const quoted = bid !== null && ask !== null && ask > 0;
+  return {
+    occ, root: m[1], expires: `20${m[2]}-${m[3]}-${m[4]}`, type: m[5] === "C" ? "call" : "put", strike: Number(m[6]) / 1000,
+    bid, ask, mid: quoted ? (bid + ask) / 2 : null,
+    spread: quoted ? (ask - bid) / ((bid + ask) / 2) : null,
+    last: num(s?.latestTrade?.p), volume: num(s?.dailyBar?.v), iv: num(s?.impliedVolatility),
+    delta: num(s?.greeks?.delta), gamma: num(s?.greeks?.gamma), theta: num(s?.greeks?.theta), vega: num(s?.greeks?.vega),
+  };
+}
+const day = (iso) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-US",
+  { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+const strikeText = (k) => fixed(k, Number.isInteger(k) ? 0 : Number.isInteger(k * 100) ? 2 : 3);
+const label = (c) => `${c.root} $${strikeText(c.strike)} ${c.type}`;
+
+// --- filters ---
+
+const field = (id) => num($(id).value.trim());
+function matcher() {
+  const deltaMin = field("deltaMin"), deltaMax = field("deltaMax"), spreadMax = field("spreadMax"), volumeMin = field("volumeMin");
+  // A contract without the figure cannot be shown to match.
+  return (c) =>
+    (deltaMin === null || (c.delta !== null && Math.abs(c.delta) >= deltaMin)) &&
+    (deltaMax === null || (c.delta !== null && Math.abs(c.delta) <= deltaMax)) &&
+    (spreadMax === null || (c.spread !== null && c.spread * 100 <= spreadMax)) &&
+    (!volumeMin || (c.volume ?? 0) >= volumeMin);
+}
+
+const CELLS = [
+  ["Volume", (c) => (c.volume === null ? "–" : c.volume.toLocaleString("en-US"))],
+  ["IV", (c) => percent(c.iv, 1)],
+  ["Delta", (c) => fixed(c.delta)],
+  ["Bid", (c) => fixed(c.bid)],
+  ["Ask", (c) => fixed(c.ask)],
+];
+
+function draw() {
+  const shown = side === "both" ? ["call", "put"] : [side];
+  const cells = { call: CELLS, put: side === "both" ? [...CELLS].reverse() : CELLS };
+  // With both sides the strike sits between them; with one it comes first.
+  const around = (parts, strike) => (shown.length === 2 ? [...parts[0], strike, ...parts[1]] : [strike, ...parts[0]]);
+  $("head").replaceChildren(
+    el("tr", {}, ...around(shown.map((t) => [el("th", { colspan: CELLS.length, scope: "colgroup" }, t === "call" ? "Calls" : "Puts")]),
+      el("th", {}))),
+    el("tr", {}, ...around(shown.map((t) => cells[t].map(([name]) => el("th", { scope: "col" }, name))),
+      el("th", { scope: "col" }, "Strike"))));
+
+  const byStrike = new Map();
+  for (const c of contracts) {
+    if (!byStrike.has(c.strike)) byStrike.set(c.strike, {});
+    // Adjusted contracts share strikes with the standard ones; prefer those.
+    const row = byStrike.get(c.strike);
+    if (!row[c.type] || c.root === symbol) row[c.type] = c;
+  }
+  let strikes = [...byStrike.keys()].sort((a, b) => a - b);
+  const near = num($("near").value);
+  if (near && spot !== null) {
+    const split = strikes.filter((k) => k <= spot).length;
+    strikes = strikes.slice(Math.max(0, split - near), split + near);
+  }
+  const matches = matcher();
+  const rows = [];
+  let total = 0, priceDrawn = spot === null;
+  const columns = shown.length * CELLS.length + 1;
+  const priceRow = () => el("tr", { class: "price" }, el("td", { colspan: columns }, `${symbol} last trade ${money(spot)}`));
+  for (const k of strikes) {
+    const row = byStrike.get(k);
+    const hits = shown.filter((t) => row[t] && matches(row[t]));
+    if (!priceDrawn && k > spot) {
+      rows.push(priceRow());
+      priceDrawn = true;
+    }
+    if (!hits.length) continue;
+    total += hits.length;
+    const td = (t) => {
+      const c = row[t];
+      if (!c) return CELLS.map(() => el("td", {}, ""));
+      const inMoney = spot !== null && (t === "call" ? k < spot : k > spot);
+      const cls = ["side", inMoney && "itm", !hits.includes(t) && "off", selected?.occ === c.occ && "sel"].filter(Boolean).join(" ");
+      return cells[t].map(([name, show]) => el("td", { class: cls, "data-occ": c.occ },
+        name === "Ask" ? el("button", { type: "button", "aria-pressed": String(selected?.occ === c.occ),
+          "aria-label": `${label(c)}, ask ${show(c)}` }, show(c)) : show(c)));
+    };
+    const strike = el("td", { class: "strike" }, strikeText(k));
+    rows.push(el("tr", {}, ...around(shown.map(td), strike)));
+  }
+  if (!priceDrawn && rows.length) rows.push(priceRow());
+  $("rows").replaceChildren(...rows);
+  $("box").hidden = total === 0;
+  $("none").hidden = total > 0;
+  $("none").textContent = contracts.length ? "No contracts match these filters." : "There are no contracts for this expiration.";
+  $("count").textContent = total + (total === 1 ? " contract matches." : " contracts match.");
+}
+
+function centerOnPrice() {
+  const row = $("rows").querySelector(".price");
+  if (row) $("box").scrollTop = row.offsetTop - $("box").clientHeight / 2;
+}
+
+// --- selection ---
+
+function drawDetail() {
+  const c = selected;
+  $("detail").hidden = !c;
+  if (!c) return $("detail").replaceChildren();
+  const facts = [["Bid", money(c.bid)], ["Ask", money(c.ask)], ["Spread", percent(c.spread, 1)], ["Last", money(c.last)],
+    ["Volume", CELLS[0][1](c)], ["Implied vol.", percent(c.iv, 1)], ["Delta", fixed(c.delta, 3)], ["Gamma", fixed(c.gamma, 4)],
+    ["Theta / day", fixed(c.theta, 3)], ["Vega", fixed(c.vega, 3)]];
+  const status = el("span", { class: "muted small", role: "status" });
+  const ask = el("button", { type: "button", class: "primary", onclick: async () => {
+    ask.disabled = true;
+    status.textContent = "";
+    try {
+      await host.say(`Tell me about this option contract: ${c.occ} (${label(c)} expiring ${c.expires}).`);
+      status.textContent = "Sent to the chat.";
+    } catch (err) {
+      status.textContent = "Could not send it to the chat: " + err.message;
+    }
+    ask.disabled = false;
+  } }, "Ask about this contract");
+  // Only a standard contract is known to cover 100 shares.
+  const even = c.type === "call" ? c.strike + c.ask : c.strike - c.ask;
+  const cost = c.ask > 0 && c.root === symbol
+    ? `Buying one at the ask costs ${money(c.ask * 100)} before fees, which is the most the buyer can lose. ` +
+      `At expiration it breaks even with ${symbol} at ${money(even)}.`
+    : null;
+  $("detail").replaceChildren(
+    el("header", {}, el("h2", {}, `${label(c)} · ${day(c.expires)}`), el("span", { class: "muted small" }, c.occ)),
+    el("dl", { class: "tiles" }, ...facts.map(([k, v]) => el("div", {}, el("dt", {}, k), el("dd", {}, v)))),
+    cost ? el("p", {}, cost) : "", el("div", { class: "filters", style: "margin:0" }, ask, status));
+}
+
+$("rows").addEventListener("click", (e) => {
+  const cell = e.target.closest("td[data-occ]");
+  const c = cell && contracts.find((x) => x.occ === cell.dataset.occ);
+  if (!c) return;
+  const keyboard = e.target.closest("button") !== null;
+  selected = c;
+  draw();
+  drawDetail();
+  if (keyboard) $("rows").querySelector(`td[data-occ="${c.occ}"] button`)?.focus({ preventScroll: true });
+  host.note(`In the option chain view the person selected ${c.occ} (${label(c)} expiring ${c.expires}).`);
+});
+
+// --- loading ---
+
+async function loadChain() {
+  const mine = ++loading;
+  const expires = $("expiration").value;
+  $("box").classList.add("busy");
+  try {
+    const found = [];
+    let token, page = 0;
+    do {
+      const args = { underlying_symbol: symbol, expiration_date: expires, limit: 1000 };
+      if (token) args.page_token = token;
+      const data = await host.call("get_option_chain", args);
+      if (mine !== loading) return;
+      for (const [occ, s] of Object.entries(data.snapshots ?? {})) {
+        const c = parse(occ, s);
+        if (c) found.push(c);
+      }
+      token = data.next_page_token;
+    } while (token && ++page < MAX_PAGES);
+    contracts = found;
+    selected = contracts.find((c) => c.occ === selected?.occ) ?? null;
+    showError(token ? new Error("This expiration has more contracts than shown.") : null);
+    $("updated").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    $("loading").hidden = true;
+    $("main").hidden = false;
+    draw();
+    drawDetail();
+    centerOnPrice();
+  } catch (err) {
+    if (mine !== loading) return;
+    // Old rows under a new date would be misread.
+    contracts = [];
+    selected = null;
+    $("loading").hidden = true;
+    $("main").hidden = false;
+    draw();
+    drawDetail();
+    $("none").hidden = true;
+    showError(new Error("Could not load the contracts: " + err.message));
+  } finally {
+    if (mine === loading) $("box").classList.remove("busy");
+  }
+}
+
+function showChain(data) {
+  symbol = String(data.underlying_symbol ?? "");
+  spot = num(data.underlying_price);
+  $("title").textContent = symbol + " options";
+  $("price").textContent = spot === null ? "" : money(spot);
+  $("expiration").replaceChildren(...(data.expirations ?? []).map((d) =>
+    el("option", { value: d, selected: d === data.expiration_date }, day(d))));
+  $("expiration").value = data.expiration_date;
+  return loadChain();
+}
+
+function drawSides() {
+  $("sides").replaceChildren(...[["both", "Both"], ["call", "Calls"], ["put", "Puts"]].map(([v, name], i) =>
+    el("button", { type: "button", "aria-pressed": String(side === v), onclick: () => {
+      side = v;
+      drawSides();
+      $("sides").children[i].focus();
+      draw();
+      centerOnPrice();
+    } }, name)));
+}
+
+$("expiration").onchange = () => { selected = null; loadChain(); };
+$("near").onchange = () => { draw(); centerOnPrice(); };
+for (const id of ["deltaMin", "deltaMax", "spreadMax", "volumeMin"]) $(id).oninput = draw;
+$("clear").onclick = () => {
+  for (const id of ["deltaMin", "deltaMax", "spreadMax", "volumeMin"]) $(id).value = "";
+  draw();
+};
+$("refresh").onclick = async () => {
+  $("refresh").disabled = true;
+  try {
+    await showChain(await host.call("show_option_chain", { underlying_symbol: symbol, expiration_date: $("expiration").value }));
+  } catch (err) {
+    showError(err);
+  } finally {
+    $("refresh").disabled = false;
+  }
+};
+if (document.documentElement.clientWidth < 600) side = "call"; // both sides do not fit a phone
+drawSides();
+host.start("alpaca-option-chain", (result) => {
+  try {
+    showChain(result());
+    $("refresh").disabled = false;
+  } catch (err) {
+    $("loading").hidden = true;
+    showError(err);
+  }
+}).catch(notInClient);
+</script>
+</body>
+</html>

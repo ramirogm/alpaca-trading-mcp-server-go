@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portfolio</title>
+<style>
+/*{{shared.css}}*/
+.hero { font-size: 48px; line-height: 1.1; font-weight: 600; overflow-wrap: anywhere; }
+@media (max-width: 420px) { .hero { font-size: 36px; } }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: 200px; touch-action: pan-y; }
+.chart text { fill: var(--ink2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.grid { stroke: var(--line); }
+.base { stroke: var(--axis); }
+.series { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.dot { fill: var(--series); stroke: var(--bg); stroke-width: 2; }
+.cross { stroke: var(--axis); }
+.tip { position: absolute; top: 0; pointer-events: none; background: var(--bg); border: 1px solid var(--axis);
+  border-radius: 6px; padding: 4px 8px; font-size: 12px; white-space: nowrap; }
+.tip b { font-size: 14px; display: block; }
+th:first-child, td:first-child { text-align: left; position: sticky; left: 0; background: var(--bg); }
+th:first-child { z-index: 2; }
+th button { border: 0; padding: 0; font-size: 12px; color: inherit; background: none; }
+th[aria-sort] button { color: var(--ink); font-weight: 600; }
+details { margin-top: 8px; }
+summary { cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Portfolio</h1><span id="mode" class="badge" hidden></span><span class="grow"></span>
+  <span id="updated" class="muted small" role="status"></span>
+  <button id="refresh" type="button" disabled>Refresh</button>
+</header>
+<div id="error" class="notice" role="alert" hidden></div>
+<p id="loading" class="muted">Loading your portfolio…</p>
+<main id="main" hidden>
+  <div class="hero" id="equity"></div>
+  <div id="day"></div>
+  <dl class="tiles" id="tiles"></dl>
+  <header style="margin-top:20px">
+    <h2 style="margin:0">Account value</h2><span id="periodChange"></span><span class="grow"></span>
+    <span class="seg" id="periods" role="group" aria-label="Period"></span>
+  </header>
+  <div id="historyError" class="notice" hidden></div>
+  <div class="chart" id="chart">
+    <svg id="svg" tabindex="0" role="img" aria-label="Account value over time"></svg>
+    <div id="tip" class="tip" hidden></div>
+  </div>
+  <details id="historyTable"><summary class="muted small">Show as table</summary>
+    <div class="scroll" style="max-height:220px"><table>
+      <thead><tr><th scope="col">Time</th><th scope="col">Account value</th></tr></thead><tbody id="historyRows"></tbody>
+    </table></div>
+  </details>
+  <h2 id="positionsTitle">Positions</h2>
+  <p id="none" class="muted" hidden>No open positions.</p>
+  <div class="scroll" id="positionsBox"><table>
+    <thead><tr id="head"></tr></thead><tbody id="rows"></tbody>
+  </table></div>
+</main>
+<script>
+/*{{shared.js}}*/
+
+// --- account and positions ---
+
+// name turns an option contract symbol into words; other symbols stay as is.
+function name(p) {
+  const m = /^([A-Z0-9.]{1,6})(\d\d)(\d\d)(\d\d)([CP])(\d{8})$/.exec(p.symbol);
+  if (!m) return p.symbol;
+  const date = new Date(`20${m[2]}-${m[3]}-${m[4]}T12:00:00Z`);
+  return el("span", { title: p.symbol }, `${m[1]} $${Number(m[6]) / 1000} ${m[5] === "C" ? "call" : "put"}`,
+    el("div", { class: "muted small" }, date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })));
+}
+const stacked = (amount, fraction) => el("span", { class: direction(amount) }, signed(amount, money),
+  el("div", { class: "small" }, signed(fraction, percent)));
+const COLUMNS = [
+  ["Symbol", (p) => p.symbol, name],
+  ["Qty", (p) => num(p.qty), (p) => num(p.qty)?.toLocaleString("en-US", { maximumFractionDigits: 9 }).replace("-", "−") ?? "–"],
+  ["Value", (p) => num(p.market_value), (p) => money(p.market_value)],
+  ["Today", (p) => num(p.unrealized_intraday_pl), (p) => stacked(p.unrealized_intraday_pl, p.unrealized_intraday_plpc)],
+  ["Profit/loss", (p) => num(p.unrealized_pl), (p) => stacked(p.unrealized_pl, p.unrealized_plpc)],
+  ["Price", (p) => num(p.current_price), (p) => money(p.current_price)],
+  ["Avg cost", (p) => num(p.avg_entry_price), (p) => money(p.avg_entry_price)],
+];
+const change = (amount, fraction) =>
+  el("span", { class: direction(amount) }, signed(amount, money) + " (" + signed(fraction, percent) + ")");
+
+let positions = [];
+let sort = { column: 2, down: true };
+
+function drawPositions() {
+  $("head").replaceChildren(...COLUMNS.map(([name], i) =>
+    el("th", { scope: "col", "aria-sort": i === sort.column ? (sort.down ? "descending" : "ascending") : undefined },
+      el("button", { type: "button", onclick: () => {
+        sort = { column: i, down: i === sort.column ? !sort.down : i !== 0 };
+        drawPositions();
+        $("head").children[i].firstChild.focus();
+      } }, name + (i === sort.column ? (sort.down ? " ↓" : " ↑") : "")))));
+  const key = COLUMNS[sort.column][1];
+  const sorted = [...positions].sort((a, b) => {
+    const x = key(a), y = key(b);
+    if (x === null || y === null) return (x === null) - (y === null);
+    const order = typeof x === "string" ? x.localeCompare(y) : x - y;
+    return sort.down ? -order : order;
+  });
+  $("rows").replaceChildren(...sorted.map((p) => el("tr", {}, ...COLUMNS.map(([, , show]) => el("td", {}, show(p))))));
+  $("positionsTitle").textContent = "Positions (" + positions.length + ")";
+  $("none").hidden = positions.length > 0;
+  $("positionsBox").hidden = positions.length === 0;
+}
+
+function showPortfolio(data) {
+  const a = data.account ?? {};
+  $("mode").textContent = data.account_mode === "live" ? "LIVE ACCOUNT" : "PAPER ACCOUNT";
+  $("mode").className = "badge " + (data.account_mode === "live" ? "live" : "");
+  $("mode").hidden = false;
+  $("equity").textContent = money(a.equity);
+  $("day").replaceChildren(change(a.day_change, num(a.last_equity) ? num(a.day_change) / num(a.last_equity) : null),
+    el("span", { class: "muted" }, " since the last close"));
+  const tiles = [["Buying power", a.buying_power], ["Options buying power", a.options_buying_power], ["Cash", a.cash],
+    ["Long positions", a.long_market_value], ["Short positions", a.short_market_value]];
+  $("tiles").replaceChildren(...tiles.filter(([name, v]) => num(v) !== null && (num(v) !== 0 || !name.startsWith("Short")))
+    .map(([name, v]) => el("div", {}, el("dt", {}, name), el("dd", {}, money(v)))));
+  positions = Array.isArray(data.positions) ? data.positions : [];
+  drawPositions();
+  $("updated").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  $("loading").hidden = true;
+  $("main").hidden = false;
+}
+
+// --- history ---
+
+const PERIODS = [
+  ["1D", "1 day", { period: "1D", timeframe: "5Min", pnl_reset: "no_reset" }],
+  ["1W", "1 week", { period: "1W", timeframe: "1H", pnl_reset: "no_reset" }],
+  ["1M", "1 month", { period: "1M", timeframe: "1D" }],
+  ["3M", "3 months", { period: "3M", timeframe: "1D" }],
+  ["1Y", "1 year", { period: "1A", timeframe: "1D" }],
+];
+let period = 2;
+let points = [];
+let loading = 0;
+
+const when = (t, long) => new Date(t * 1000).toLocaleString("en-US", {
+  timeZone: "America/New_York",
+  ...(period === 0 && !long ? {} : { month: "short", day: "numeric" }),
+  ...(period >= 3 || (long && period >= 2) ? { year: "numeric" } : {}),
+  ...(period === 0 || (long && period === 1) ? { hour: "numeric", minute: "2-digit" } : {}),
+});
+
+function drawPeriods() {
+  $("periods").replaceChildren(...PERIODS.map(([name, label], i) =>
+    el("button", { type: "button", "aria-pressed": String(i === period), "aria-label": label, onclick: () => {
+      period = i;
+      drawPeriods();
+      $("periods").children[i].focus();
+      loadHistory();
+    } }, name)));
+}
+
+async function loadHistory() {
+  const mine = ++loading;
+  $("chart").classList.add("busy");
+  try {
+    const h = await host.call("get_portfolio_history", PERIODS[period][2]);
+    if (mine !== loading) return;
+    points = (h.timestamp ?? []).map((t, i) => ({ t, v: num(h.equity?.[i]) })).filter((p) => p.v !== null);
+    // Before the account was funded its value is zero, which says nothing.
+    const first = points.findIndex((p) => p.v !== 0);
+    points = first < 0 ? [] : points.slice(first);
+    const pl = (h.profit_loss ?? []).filter((v) => v !== null).at(-1);
+    const pct = (h.profit_loss_pct ?? []).filter((v) => v !== null).at(-1);
+    $("periodChange").replaceChildren(points.length && num(pl) !== null ? change(pl, pct) : "");
+    $("historyError").textContent = "There is no history for this period yet.";
+    $("historyError").hidden = points.length > 1;
+    $("chart").hidden = $("historyTable").hidden = points.length < 2;
+    $("historyRows").replaceChildren(...points.toReversed().map((p) =>
+      el("tr", {}, el("td", {}, when(p.t, true)), el("td", {}, money(p.v)))));
+    drawChart();
+  } catch (err) {
+    if (mine !== loading) return;
+    points = [];
+    $("periodChange").replaceChildren();
+    $("chart").hidden = $("historyTable").hidden = true;
+    $("historyError").textContent = "Could not load the history: " + err.message;
+    $("historyError").hidden = false;
+  } finally {
+    if (mine === loading) $("chart").classList.remove("busy");
+  }
+}
+
+const svg = (tag, attrs, ...children) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  e.append(...children);
+  return e;
+};
+
+// ticks returns three to six round values covering lo to hi.
+function ticks(lo, hi) {
+  const raw = (hi - lo) / 4;
+  const unit = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * unit).find((s) => s >= raw);
+  const out = [];
+  for (let k = Math.floor(lo / step); k <= Math.ceil(hi / step); k++) out.push(k * step);
+  return { out, step };
+}
+
+let place = () => {};
+
+function drawChart() {
+  const box = $("svg");
+  box.replaceChildren();
+  $("tip").hidden = true;
+  place = () => {};
+  const W = box.clientWidth, H = 200;
+  if (points.length < 2 || !W) return;
+  box.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  let lo = Math.min(...points.map((p) => p.v)), hi = Math.max(...points.map((p) => p.v));
+  if (hi === lo) { hi += Math.max(1, Math.abs(hi) * 0.01); lo -= Math.max(1, Math.abs(lo) * 0.01); }
+  const { out, step } = ticks(lo, hi);
+  const compact = out.at(-1) >= 10000 && step >= 100;
+  const digits = compact ? (step % 1000 === 0 ? 0 : step % 100 === 0 ? 1 : 2) : step < 1 ? 2 : 0;
+  const label = (v) => (compact ? "$" + fixed(v / 1000, digits) + "K" : money(v, digits));
+  const left = 12 + 7 * Math.max(...out.map((v) => label(v).length)), right = 10, top = 10, bottom = 24;
+  const x = (i) => left + (i / (points.length - 1)) * (W - left - right);
+  const y = (v) => H - bottom - ((v - out[0]) / (out.at(-1) - out[0])) * (H - top - bottom);
+  out.forEach((v, i) => box.append(
+    svg("line", { class: i ? "grid" : "base", x1: left, x2: W - right, y1: y(v), y2: y(v) }),
+    svg("text", { x: left - 8, y: y(v) + 4, "text-anchor": "end" }, label(v))));
+  const n = Math.min(Math.max(2, Math.floor((W - left) / 110)), points.length);
+  for (let k = 0; k < n; k++) {
+    const i = Math.round((k / (n - 1)) * (points.length - 1));
+    box.append(svg("text", { x: x(i), y: H - 6, "text-anchor": k === 0 ? "start" : k === n - 1 ? "end" : "middle" }, when(points[i].t)));
+  }
+  box.append(svg("path", { class: "series", d: points.map((p, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(p.v).toFixed(1)).join("") }));
+  const cross = svg("line", { class: "cross", y1: top, y2: H - bottom, visibility: "hidden" });
+  const dot = svg("circle", { class: "dot", r: 5 });
+  box.append(cross, dot);
+  let at = points.length - 1;
+  place = (i, show) => {
+    at = Math.min(Math.max(i, 0), points.length - 1);
+    const p = points[at];
+    for (const k of ["x1", "x2"]) cross.setAttribute(k, x(at));
+    dot.setAttribute("cx", x(at));
+    dot.setAttribute("cy", y(p.v));
+    cross.setAttribute("visibility", show ? "visible" : "hidden");
+    $("tip").hidden = !show;
+    if (!show) return;
+    $("tip").replaceChildren(el("b", {}, money(p.v)), el("span", { class: "muted" }, when(p.t, true)));
+    const w = $("tip").offsetWidth;
+    $("tip").style.left = (x(at) + 12 + w > W ? x(at) - 12 - w : x(at) + 12) + "px";
+  };
+  place(at, false);
+  box.onpointermove = (e) => {
+    const px = e.clientX - box.getBoundingClientRect().left;
+    place(Math.round(((px - left) / (W - left - right)) * (points.length - 1)), true);
+  };
+  box.onpointerleave = box.onblur = () => place(points.length - 1, false);
+  box.onfocus = () => { if (box.matches(":focus-visible")) place(at, true); };
+  box.onkeydown = (e) => {
+    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: points.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    place(to, true);
+  };
+}
+
+// --- start ---
+
+$("refresh").onclick = async () => {
+  $("refresh").disabled = true;
+  try {
+    showPortfolio(await host.call("show_portfolio", {}));
+    showError(null);
+    await loadHistory();
+  } catch (err) {
+    showError(err);
+  } finally {
+    $("refresh").disabled = false;
+  }
+};
+drawPeriods();
+let width = 0;
+new ResizeObserver(() => { if ($("svg").clientWidth !== width) { width = $("svg").clientWidth; drawChart(); } }).observe($("chart"));
+host.start("alpaca-portfolio", (result) => {
+  $("refresh").disabled = false;
+  try {
+    showPortfolio(result());
+    showError(null);
+    loadHistory();
+  } catch (err) {
+    $("loading").hidden = true;
+    showError(err);
+  }
+}).catch(notInClient);
+</script>
+</body>
+</html>

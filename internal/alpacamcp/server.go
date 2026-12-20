@@ -32,7 +32,7 @@ type Options struct {
 
 // NewServer builds the MCP server: generated tools for every allowlisted
 // operation in the active toolsets, plus the hand-written order, market data
-// and documentation tools.
+// and documentation tools, and the ones with an interactive view (apps.go).
 func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: DefaultHTTPTimeout}
@@ -64,6 +64,11 @@ func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 		SpecMarketData: newAPIClient(cfg.DataBaseURL, cfg, opts.HTTPClient),
 	}
 
+	preview := &previewer{
+		paper:   cfg.Paper,
+		trading: clients[SpecTrading],
+		data:    clients[SpecMarketData],
+	}
 	var gate *confirmGate
 	if cfg.ConfirmOrders {
 		var key []byte
@@ -74,11 +79,7 @@ func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 			}
 			key = k
 		}
-		g, err := newConfirmGate(key, opts.Now, opts.Logger, &previewer{
-			paper:   cfg.Paper,
-			trading: clients[SpecTrading],
-			data:    clients[SpecMarketData],
-		})
+		g, err := newConfirmGate(key, opts.Now, opts.Logger, preview)
 		if err != nil {
 			return nil, err
 		}
@@ -144,6 +145,7 @@ func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 		registerHistoryTools(server, clients[SpecMarketData], cryptoHistoryTools, opts.Now)
 	}
 
+	registerAppTools(server, active, preview, opts.Now)
 	registerDocsTools(server, opts.Docs)
 	return server, nil
 }

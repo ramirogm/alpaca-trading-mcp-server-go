@@ -6,7 +6,8 @@ options and crypto, manage the portfolio, and read market data through Alpaca's
 Trading and Market Data APIs.
 
 It exposes the same 72 tools, with the same names, descriptions and toolsets, as the
-upstream Python server (v2.4.1). It ships as a single static binary with no
+upstream Python server (v2.4.1), plus two that open an
+[interactive view](#interactive-views-mcp-apps). It ships as a single static binary with no
 Python runtime. It is built on the official
 [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk).
 
@@ -687,6 +688,29 @@ Events are sent in the background and flushed on shutdown, for up to 5 seconds. 
 PostHog can't be reached, the server logs a warning and tools keep working. In
 PostHog, filter the activity feed for `$mcp_tool_call`.
 
+## Interactive views (MCP Apps)
+
+Two tools come with a view that the client shows inside the chat, through the
+[MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) extension:
+
+| Tool | Toolsets needed | The view |
+|---|---|---|
+| `show_portfolio` | `account`, `trading` | Account value from one day to one year, buying power, and a sortable table of positions |
+| `show_option_chain` | `options-data`, `assets` | Calls and puts by expiration and strike, with filters for delta, spread and volume. Selecting a contract tells the model which one you mean |
+
+Ask for "my portfolio" or "the AAPL option chain" in a client that supports MCP Apps,
+such as Claude, Claude Desktop or VS Code with GitHub Copilot. Clients without it, such
+as terminal ones, get the same tools with a text result: the positions, or the
+expirations and the contracts near the current price.
+
+- **The views only display data.** They call read-only tools and have no button that
+  places an order. Their calls go through the client and the same checks as the
+  model's, including [sign-in](#sign-in-oauth).
+- **Large data stays out of the conversation.** The portfolio history and the full
+  chain are loaded by the view, not by the model.
+- **Nothing is loaded from the internet.** Each view is one HTML document embedded in
+  the server (`internal/alpacamcp/apps/`).
+
 ## Available tools
 
 <details><summary><b>Account</b></summary>
@@ -772,6 +796,8 @@ PostHog, filter the activity feed for `$mcp_tool_call`.
 - **Order confirmation.** Money-moving tools ask the person to confirm through
   elicitation before they run (see [Confirming orders](#confirming-orders)). Upstream
   places them straight away.
+- **Interactive views.** `show_portfolio` and `show_option_chain` exist only in this
+  port (see [Interactive views](#interactive-views-mcp-apps)).
 - **Sign-in.** The HTTP transports can require OAuth sign-in, with an audit log
   of who called which tool (see [Sign-in (OAuth)](#sign-in-oauth)).
 - **Extra settings.** `TRADING_API_URL`, `ALPACA_CONFIRM_ORDERS`,
@@ -826,6 +852,7 @@ internal/alpacamcp/
   envelope.go               trust-boundary envelope
   confirm.go preview.go     human confirmation for money-moving tools
   webapproval.go            the same, decided on the approval page
+  apps.go apps/             tools with an interactive view, and their HTML
   messagelog.go             --log-messages JSON interaction log
   httpguard.go              Host/Origin protection for HTTP transports
   specs/                    embedded Alpaca OpenAPI specs

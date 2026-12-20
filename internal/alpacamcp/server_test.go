@@ -48,6 +48,13 @@ var expectedTools = []string{
 func TestToolSetMatchesUpstream(t *testing.T) {
 	f := newFakeAlpaca(t)
 	tools := listTools(t, connect(t, testConfig(f.URL), Options{}))
+	// The two tools with a view exist only in this port.
+	for _, name := range []string{"show_portfolio", "show_option_chain"} {
+		if tools[name] == nil {
+			t.Errorf("%s is missing", name)
+		}
+		delete(tools, name)
+	}
 	if len(tools) != 72 {
 		t.Errorf("got %d tools, want 72", len(tools))
 	}

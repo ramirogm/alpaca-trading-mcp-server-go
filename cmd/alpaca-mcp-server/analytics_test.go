@@ -147,6 +147,31 @@ func TestAnalyticsToolCall(t *testing.T) {
 	}
 }
 
+// Analytics must not break the MCP Apps views: a view calls tools without the
+// analytics arguments, and the link from tool to view has to survive.
+func TestAnalyticsKeepsAppViews(t *testing.T) {
+	iss := signintest.New(t)
+	s := startServerWith(t, iss, false, analytics.Config{Token: "phc_test", Host: newFakePostHog(t).URL})
+	cs := connectHTTP(t, s.url, iss.Sign(t, iss.Claims(s.url)), nil)
+	uri := ""
+	for tool, err := range cs.Tools(context.Background(), nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tool.Name == "show_portfolio" {
+			ui, _ := tool.Meta["ui"].(map[string]any)
+			uri, _ = ui["resourceUri"].(string)
+		}
+	}
+	res, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: uri})
+	if err != nil || len(res.Contents) != 1 || !strings.Contains(res.Contents[0].Text, "<title>Portfolio</title>") {
+		t.Fatalf("view at %q: %v", uri, err)
+	}
+	if res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "show_portfolio"}); err != nil || res.IsError {
+		t.Fatalf("a view's call without an intent: %v %+v", err, res)
+	}
+}
+
 // The analytics arguments are not part of the call a person confirms: an
 // approval still matches when the agent words its intent differently on the
 // retry, and still does not match a different order.

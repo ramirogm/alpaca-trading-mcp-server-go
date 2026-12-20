@@ -2,6 +2,7 @@ package alpacamcp
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,10 @@ type Options struct {
 	Now func() time.Time
 	// Logger receives warnings. Default: slog.Default().
 	Logger *slog.Logger
+	// WebApproval makes money-moving tools wait for approval on a web page.
+	// It needs Config.ConfirmOrders and signed-in callers. Nil means the
+	// client shows a form instead.
+	WebApproval *WebApproval
 }
 
 // NewServer builds the MCP server: generated tools for every allowlisted
@@ -77,7 +82,16 @@ func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 		if err != nil {
 			return nil, err
 		}
+		if opts.WebApproval != nil {
+			w := &webGate{WebApproval: *opts.WebApproval, preview: g.preview, logger: opts.Logger}
+			if w.Wait == 0 {
+				w.Wait = defaultApprovalWait
+			}
+			g.web = w
+		}
 		gate = g
+	} else if opts.WebApproval != nil {
+		return nil, errors.New("web approval needs order confirmation on (ALPACA_CONFIRM_ORDERS)")
 	}
 	gateFor := func(name string) *confirmGate {
 		if _, ok := confirmTools[name]; ok {

@@ -25,7 +25,19 @@ const estimateUnavailable = "Estimate unavailable."
 // maxPreviewText bounds any single value copied from the arguments.
 const maxPreviewText = 64
 
+// describe is summary marked as paper or live.
 func (p *previewer) describe(ctx context.Context, tool string, args map[string]any) string {
+	return p.mode() + " " + p.summary(ctx, tool, args)
+}
+
+func (p *previewer) mode() string {
+	if p.paper {
+		return "[PAPER]"
+	}
+	return "[LIVE ACCOUNT]"
+}
+
+func (p *previewer) summary(ctx context.Context, tool string, args map[string]any) string {
 	var lines []string
 	switch tool {
 	case "place_stock_order":
@@ -45,11 +57,7 @@ func (p *previewer) describe(ctx context.Context, tool string, args map[string]a
 	default:
 		lines = []string{"Run " + tool + "."}
 	}
-	mode := "[PAPER]"
-	if !p.paper {
-		mode = "[LIVE ACCOUNT]"
-	}
-	return mode + " " + strings.Join(lines, "\n")
+	return strings.Join(lines, "\n")
 }
 
 // --- orders ---

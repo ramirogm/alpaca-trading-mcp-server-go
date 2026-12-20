@@ -10,6 +10,7 @@ import { Hono } from "hono";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { syncApprovalClient } from "./approval-client.ts";
 import { createAuth } from "./auth.ts";
 import type { Auth } from "./auth.ts";
 import { settings } from "./env.ts";
@@ -97,10 +98,12 @@ async function checkMetadata(auth: Auth): Promise<void> {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { auth } = createAuth();
   await checkMetadata(auth);
+  await syncApprovalClient(auth, settings.approvalURL);
   serve({ fetch: createApp(auth).fetch, port: settings.port, hostname: settings.host }, (info) => {
     console.error(
       `auth server on http://${info.address}:${info.port} (issuer ${settings.issuer}, resource ${settings.mcpResourceURL}, ` +
-        `access tokens ${settings.accessTokenTTL}s, Google sign-in ${settings.google ? "on" : "off"})`,
+        `access tokens ${settings.accessTokenTTL}s, Google sign-in ${settings.google ? "on" : "off"}, ` +
+        `approval pages ${settings.approvalURL ?? "off"})`,
     );
   });
 }

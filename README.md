@@ -171,6 +171,9 @@ docker build -t alpaca-mcp-server-go .
 | `ALPACA_MCP_ALLOWED_ORIGINS` | No       | origins on allowed hosts      | Same as `--allowed-origins`                                       |
 | `ALPACA_CONFIRM_ORDERS`      | No       | `true`                        | Ask the person before money-moving tools run (Go port only); see [Confirming orders](#confirming-orders) |
 | `ALPACA_MCP_CONFIRM_KEY`     | No       | random per process            | Base64 key (16+ bytes) that signs confirmation state; set the same value on every instance behind a load balancer |
+| `ALPACA_MCP_WEB_APPROVAL`    | No       | `false`                       | Approve orders on a web page instead of in the client; needs sign-in. See [Approving orders on a web page](#approving-orders-on-a-web-page) |
+| `ALPACA_MCP_APPROVAL_URL`    | No       | origin of the public URL      | Where browsers reach that page, e.g. `https://localhost:8443`     |
+| `ALPACA_MCP_APPROVAL_TLS_CERT`, `ALPACA_MCP_APPROVAL_TLS_KEY` | No | unset        | PEM files; serve that page over HTTPS on the port in `ALPACA_MCP_APPROVAL_URL` |
 | `ALPACA_MCP_LOG_MESSAGES`    | No       | off                           | Same as `--log-messages`                                          |
 | `ALPACA_MCP_AUTH_ISSUER`     | No       | off                           | Same as `--auth-issuer`; see [Sign-in](#sign-in-oauth)            |
 | `ALPACA_MCP_PUBLIC_URL`      | No       | `http://localhost:<port>/mcp` | Same as `--public-url`                                            |
@@ -538,6 +541,71 @@ run these tools without asking, as before, and the server logs a warning:
 `tool ran without human confirmation`. To turn confirmations off everywhere, set
 `ALPACA_CONFIRM_ORDERS=false`.
 
+### Approving orders on a web page
+
+With a form, the answer comes from the client, and the server can't tell a person's
+tick from one the client filled in. Set `ALPACA_MCP_WEB_APPROVAL=true` to have the
+person decide on a page served by this server instead. It is off by default, and needs
+an HTTP transport with [sign-in](#sign-in-oauth).
+
+Add this to `.env` and run `make up`:
+
+```bash
+ALPACA_MCP_WEB_APPROVAL=true
+```
+
+1. The agent calls one of the tools above. The server records the exact call and sends
+   the client a link to its page
+   ([URL-mode elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation)).
+2. The person opens the link and signs in, if they aren't already. Only the person
+   whose call it is can see or decide it.
+3. The page shows whether the account is paper or live, the summary with current
+   prices, every argument and which client asked. The person approves or rejects it.
+4. They return to the client and continue. The server checks its own record, and only
+   then sends the order. If they continue first, the call waits up to 30 seconds.
+
+An approval is for exactly that call, by that person, through that client. It works
+once, and expires after 5 minutes, as does an undecided request. What the client
+reports never counts as approval.
+
+**There is no way around the page.** A client that can't open links doesn't get a form,
+and doesn't run the order unasked. It gets an error with the address of
+`/approvals`, which lists what is waiting. After approving there, ask the agent to try
+again: the same call then goes through. The server refuses to start if web approval is
+on without sign-in, over stdio, or with `ALPACA_CONFIRM_ORDERS=false`.
+
+**Codex needs HTTPS.** Its terminal client declines `http://` links without showing
+them, even for localhost. For a local certificate, install
+[mkcert](https://github.com/FiloSottile/mkcert), then:
+
+```bash
+mkcert -install
+mkcert -cert-file localhost.pem -key-file localhost-key.pem localhost
+```
+
+```bash
+# .env
+ALPACA_MCP_WEB_APPROVAL=true
+ALPACA_MCP_APPROVAL_URL=https://localhost:8443
+ALPACA_MCP_APPROVAL_TLS_CERT=localhost.pem
+ALPACA_MCP_APPROVAL_TLS_KEY=localhost-key.pem
+```
+
+The MCP URL stays `http://localhost:8000/mcp`. Behind a TLS proxy, leave the two
+certificate settings out, set `ALPACA_MCP_APPROVAL_URL` to the public address, and pass
+the original `Host` header. The authorization server needs the same
+`ALPACA_MCP_WEB_APPROVAL` and `ALPACA_MCP_APPROVAL_URL`; `make up` and Docker Compose
+pass them from `.env`. Docker Compose doesn't mount the certificate files, so use a
+TLS proxy there.
+
+Limits to know about:
+
+- Requests are kept in memory. A restart forgets them, and the person is asked again.
+  Several instances behind a load balancer aren't supported.
+- An agent that can control the person's signed-in browser can press Approve.
+- An agent that can read the Alpaca keys, for example from `.env` on the same machine,
+  can trade without this server.
+
 ## Logging client interactions
 
 To see exactly what a client and the server say to each other, start the server
@@ -706,7 +774,8 @@ PostHog, filter the activity feed for `$mcp_tool_call`.
   of who called which tool (see [Sign-in (OAuth)](#sign-in-oauth)).
 - **Extra settings.** `TRADING_API_URL`, `ALPACA_CONFIRM_ORDERS`,
   `ALPACA_MCP_CONFIRM_KEY`, `--log-messages`, `--allowed-hosts`,
-  `--allowed-origins`, `--auth-issuer`, `--public-url`, `--auth-jwks-url` and the
+  `--allowed-origins`, `--auth-issuer`, `--public-url`, `--auth-jwks-url`,
+  `ALPACA_MCP_WEB_APPROVAL`, the `ALPACA_MCP_APPROVAL_*` and the
   `ALPACA_MCP_POSTHOG_*` variables exist only in this port.
 
 ## Development
@@ -754,14 +823,17 @@ internal/alpacamcp/
   docs.go                   ReadMe documentation MCP proxy
   envelope.go               trust-boundary envelope
   confirm.go preview.go     human confirmation for money-moving tools
+  webapproval.go            the same, decided on the approval page
   messagelog.go             --log-messages JSON interaction log
   httpguard.go              Host/Origin protection for HTTP transports
   specs/                    embedded Alpaca OpenAPI specs
 internal/analytics/         optional PostHog usage analytics
+internal/approval/          approval page: pending requests, sign-in, HTML
 internal/signin/            OAuth sign-in: token verifier, resource metadata, audit log
 authserver/                 the authorization server (Better Auth, TypeScript)
   src/auth.ts               Better Auth setup: CIMD, consent, Google, token lifetime
   src/server.ts src/pages.ts HTTP server, sign-in and consent pages
+  src/approval-client.ts    sign-in client of the approval page
   src/users.ts              npm run users -- add|remove|list
 scripts/up.sh               runs both servers for make up
 ```

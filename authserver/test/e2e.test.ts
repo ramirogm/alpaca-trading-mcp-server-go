@@ -41,6 +41,7 @@ let authServer: Proc;
 let mcpServer: Proc | undefined;
 let fakeAlpaca: Server;
 let goSkipReason: string | undefined;
+let ordersSent = 0;
 
 function origin(): Record<string, string> {
   return { Origin: authURL };
@@ -189,6 +190,7 @@ before(async () => {
     AUTH_URL: authURL,
     PORT: String(authPort),
     MCP_RESOURCE_URL: resource,
+    ALPACA_MCP_WEB_APPROVAL: "true",
     AUTH_ACCESS_TOKEN_TTL: String(TTL),
     NODE_ENV: "test",
   };
@@ -226,7 +228,10 @@ before(async () => {
   // Fake Alpaca: answers the account endpoint.
   fakeAlpaca = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
-    if (req.url?.startsWith("/v2/account")) {
+    if (req.method === "POST" && req.url === "/v2/orders") {
+      ordersSent++;
+      res.end(JSON.stringify({ id: "fake-order", status: "accepted" }));
+    } else if (req.url?.startsWith("/v2/account")) {
       res.end(JSON.stringify({ id: "fake-account", status: "ACTIVE", currency: "USD", cash: "1000" }));
     } else {
       res.statusCode = 404;
@@ -257,6 +262,7 @@ before(async () => {
           ALPACA_PAPER_TRADE: "true",
           TRADING_API_URL: `http://127.0.0.1:${alpacaPort}`,
           DATA_API_URL: `http://127.0.0.1:${alpacaPort}`,
+          ALPACA_MCP_WEB_APPROVAL: "true",
         },
       },
     );
@@ -473,6 +479,144 @@ describe("sign-in flow", () => {
     const { callback } = await authorize(jar, { challenge: p.challenge });
     const t = await exchange(callback.searchParams.get("code")!, p.verifier, other);
     assert.equal(t.body.error, "invalid_target", JSON.stringify(t.body));
+  });
+
+  describe("web approval", () => {
+    /** Follows redirects as a browser does, signing in when asked. */
+    async function open(jar: CookieJar, url: string): Promise<{ url: URL; status: number; html: string; signIns: number }> {
+      let next = new URL(url);
+      let signIns = 0;
+      for (let step = 0; step < 10; step++) {
+        const res = await fetch(next, { redirect: "manual", headers: { Cookie: jar.header(), Accept: "text/html" } });
+        jar.store(res);
+        if (next.pathname === "/api/auth/oauth2/authorize") {
+          next = await redirectOf(res);
+          continue;
+        }
+        if (res.status >= 300 && res.status < 400) {
+          next = new URL(res.headers.get("location")!, next);
+          continue;
+        }
+        const html = await res.text();
+        assert.notEqual(next.pathname, "/consent", "the approval page must not ask for consent");
+        if (next.pathname !== "/sign-in") return { url: next, status: res.status, html, signIns };
+        signIns++;
+        const r = await fetch(`${issuer}/sign-in/email`, {
+          method: "POST",
+          headers: { ...origin(), "Content-Type": "application/json", Accept: "application/json", Cookie: jar.header() },
+          body: JSON.stringify({ email: EMAIL, password: PASSWORD, oauth_query: signedQuery(next) }),
+        });
+        jar.store(r);
+        const data = (await r.json()) as { url?: string };
+        assert.ok(data.url, JSON.stringify(data));
+        next = new URL(data.url, authURL);
+      }
+      throw new Error("too many redirects");
+    }
+
+    it("sends an order only after its person approves it on the page", async (t) => {
+      if (goSkipReason) return t.skip(goSkipReason.split("\n")[0]);
+      const { tokens } = await signInFresh();
+      const mcp = new MCPClient(resource, tokens.access_token);
+      await mcp.initialize();
+      const order = { name: "place_stock_order", arguments: { symbol: "AAPL", side: "buy", qty: "1" } };
+      const asked = await mcp.request("tools/call", order);
+      assert.equal(asked.result?.isError, true, JSON.stringify(asked));
+      assert.match(JSON.stringify(asked.result), /approval_required/);
+      assert.equal(ordersSent, 0);
+
+      const jar = new CookieJar();
+      const base = new URL(resource).origin;
+      const list = await open(jar, `${base}/approvals`);
+      assert.equal(list.status, 200, list.html);
+      assert.equal(list.signIns, 1);
+      assert.match(list.html, new RegExp(`Signed in as ${EMAIL}`));
+      const link = /href="(\/approvals\/[\w-]{22})"/.exec(list.html)?.[1];
+      assert.ok(link, list.html);
+
+      const page = await open(jar, base + link);
+      assert.equal(page.signIns, 0);
+      const csrf = /name="csrf" value="([^"]+)"/.exec(page.html)?.[1];
+      assert.ok(csrf, page.html);
+      const r = await fetch(base + link, {
+        method: "POST",
+        redirect: "manual",
+        headers: { Origin: base, "Content-Type": "application/x-www-form-urlencoded", Cookie: jar.header() },
+        body: new URLSearchParams({ csrf, decision: "approve" }),
+      });
+      assert.equal(r.status, 303);
+      assert.equal(ordersSent, 0, "approving alone must not send the order");
+
+      // The first token may be past its 5 s by now.
+      const again = new MCPClient(resource, (await signInFresh()).tokens.access_token);
+      await again.initialize();
+      const sent = await again.request("tools/call", order);
+      assert.equal(sent.result?.isError, undefined, JSON.stringify(sent));
+      assert.match(JSON.stringify(sent.result), /fake-order/);
+      assert.equal(ordersSent, 1);
+
+      // "Use another account" asks for the password again.
+      assert.equal((await open(jar, `${base}/approvals/sign-in`)).signIns, 1);
+    });
+
+    it("registers the client for https pages, and disables it when approval is off", async () => {
+      const { syncApprovalClient, APPROVAL_CLIENT_ID } = await import("../src/approval-client.ts");
+      const { createAuth } = await import("../src/auth.ts");
+      const { auth, db } = createAuth();
+      const base = new URL(resource).origin;
+      const authorizeAt = async (origin: string) => {
+        const { challenge } = pkce();
+        const res = await fetch(
+          `${issuer}/oauth2/authorize?${new URLSearchParams({
+            response_type: "code",
+            client_id: APPROVAL_CLIENT_ID,
+            redirect_uri: `${origin}/approvals/callback`,
+            scope: "openid email",
+            state: "s",
+            code_challenge: challenge,
+            code_challenge_method: "S256",
+          })}`,
+          { redirect: "manual", headers: { Accept: "text/html" } },
+        );
+        return (await redirectOf(res)).pathname;
+      };
+      try {
+        await syncApprovalClient(auth, "https://localhost:8443");
+        assert.equal(await authorizeAt("https://localhost:8443"), "/sign-in");
+        assert.notEqual(await authorizeAt(base), "/sign-in");
+        await syncApprovalClient(auth, undefined);
+        assert.notEqual(await authorizeAt("https://localhost:8443"), "/sign-in");
+      } finally {
+        await syncApprovalClient(auth, base);
+        db.close();
+      }
+      assert.equal(await authorizeAt(base), "/sign-in");
+    });
+
+    it("cannot be used to get a token for the tools", async () => {
+      const { challenge } = pkce();
+      const base = new URL(resource).origin;
+      for (const params of [
+        { scope: "openid alpaca", redirect_uri: `${base}/approvals/callback` },
+        { scope: "openid", redirect_uri: "https://evil.example/callback" },
+      ]) {
+        const res = await fetch(
+          `${issuer}/oauth2/authorize?${new URLSearchParams({
+            response_type: "code",
+            client_id: "alpaca-mcp-approvals",
+            state: "s",
+            code_challenge: challenge,
+            code_challenge_method: "S256",
+            ...params,
+          })}`,
+          { redirect: "manual", headers: { Accept: "text/html" } },
+        );
+        const where = `${res.headers.get("location") ?? ""} ${await res.text()}`;
+        assert.match(where, /error|invalid/i, where);
+        assert.doesNotMatch(where, /\/sign-in\?/);
+        assert.ok(!(res.headers.get("location") ?? "").startsWith("https://evil.example"), where);
+      }
+    });
   });
 
   it("cuts off a removed user: refresh fails, and the access token dies at expiry", async () => {

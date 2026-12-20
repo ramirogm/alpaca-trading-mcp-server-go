@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/alpacamcp"
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/analytics"
+	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/approval"
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin"
 )
 
@@ -128,6 +130,38 @@ func run(args []string) error {
 		logger.Info("logging every MCP message as JSON (may include account data)", "to", *logMessages)
 	}
 
+	resource := *publicURL
+	if resource == "" {
+		path := "/mcp"
+		if *transport == "sse" {
+			path = "/sse"
+		}
+		resource = "http://localhost:" + strconv.Itoa(*port) + path
+	}
+
+	approvalCfg, err := approval.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	var approvals *approval.Store
+	if approvalCfg.Enabled {
+		// Never start without the protection that was asked for.
+		switch {
+		case *transport == "stdio":
+			return errors.New("ALPACA_MCP_WEB_APPROVAL needs an HTTP transport with sign-in; over stdio, turn it off")
+		case *authIssuer == "":
+			return errors.New("ALPACA_MCP_WEB_APPROVAL needs sign-in (--auth-issuer), to know whose approval counts")
+		case !cfg.ConfirmOrders:
+			return errors.New("ALPACA_MCP_WEB_APPROVAL and ALPACA_CONFIRM_ORDERS=false contradict each other")
+		}
+		if approvalCfg, err = approvalCfg.Resolve(resource); err != nil {
+			return err
+		}
+		approvals = approval.NewStore(nil)
+		defer approvals.Close()
+		opts.WebApproval = &alpacamcp.WebApproval{Store: approvals, URL: approvalCfg.URL}
+	}
+
 	server, err := alpacamcp.NewServer(cfg, opts)
 	if err != nil {
 		return err
@@ -167,14 +201,6 @@ func run(args []string) error {
 
 	var signIn *signin.Auth
 	if *authIssuer != "" {
-		path := "/mcp"
-		if *transport == "sse" {
-			path = "/sse"
-		}
-		resource := *publicURL
-		if resource == "" {
-			resource = "http://localhost:" + strconv.Itoa(*port) + path
-		}
 		signIn, err = signin.New(ctx, signin.Config{
 			Issuer: *authIssuer, Resource: resource, JWKSURL: *authJWKS, Logger: logger,
 		})
@@ -189,13 +215,37 @@ func run(args []string) error {
 		logger.Warn("--public-url and --auth-jwks-url have no effect without --auth-issuer")
 	}
 
-	handler, path := newHTTPHandler(server, *transport, guard, signIn, msgLog)
+	var pages *approval.Web
+	if approvals != nil {
+		if pages, err = approval.NewWeb(approvalCfg, approvals, signIn, logger); err != nil {
+			return err
+		}
+		logger.Info("orders need approval on the web page", "url", approvalCfg.URL+"/approvals")
+		if strings.HasPrefix(approvalCfg.URL, "http://") {
+			logger.Warn("the approval page is on http: some clients, such as Codex, refuse to open http links; set ALPACA_MCP_APPROVAL_URL to an https address")
+		}
+	}
+	sharedPages := pages
+	if approvalCfg.CertFile != "" {
+		sharedPages = nil // on their own port, below
+	}
+
+	handler, path := newHTTPHandler(server, *transport, guard, signIn, msgLog, sharedPages)
 	addr := net.JoinHostPort(*host, strconv.Itoa(*port))
 	if *allowedHosts == "" && (*host == "0.0.0.0" || *host == "::") {
 		logger.Warn("bound to all interfaces but only loopback Host headers are accepted; set --allowed-hosts")
 	}
 	httpServer := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
+	if pages != nil && sharedPages == nil {
+		mux := http.NewServeMux()
+		pages.Routes(mux)
+		tlsServer := &http.Server{Addr: net.JoinHostPort(*host, approvalCfg.Port()), Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		defer tlsServer.Close() // nothing on these pages takes long
+		go func() {
+			errCh <- fmt.Errorf("approval pages: %w", tlsServer.ListenAndServeTLS(approvalCfg.CertFile, approvalCfg.KeyFile))
+		}()
+	}
 	go func() {
 		logger.Info("serving MCP", "transport", *transport, "url", "http://"+addr+path)
 		errCh <- httpServer.ListenAndServe()
@@ -208,6 +258,9 @@ func run(args []string) error {
 		return err
 	case <-ctx.Done():
 		logger.Info("shutting down", "timeout", shutdownTimeout)
+		if approvals != nil {
+			approvals.Close() // calls waiting for a decision answer now
+		}
 		return shutdown(httpServer, server, listens, shutdownTimeout, logger)
 	}
 }
@@ -226,8 +279,9 @@ var envFlags = map[string]string{
 // newHTTPHandler serves the MCP endpoint for transport ("streamable-http" or
 // "sse") behind the Host/Origin guard and, when signIn is not nil, the
 // bearer-token check. With sign-in it also serves the protected-resource
-// metadata. It returns the handler and the MCP endpoint's path.
-func newHTTPHandler(server *mcp.Server, transport string, guard *alpacamcp.HostOriginGuard, signIn *signin.Auth, msgLog *alpacamcp.MessageLog) (http.Handler, string) {
+// metadata, and the approval pages when pages is not nil. It returns the
+// handler and the MCP endpoint's path.
+func newHTTPHandler(server *mcp.Server, transport string, guard *alpacamcp.HostOriginGuard, signIn *signin.Auth, msgLog *alpacamcp.MessageLog, pages *approval.Web) (http.Handler, string) {
 	getServer := func(*http.Request) *mcp.Server { return server }
 	mux := http.NewServeMux()
 	var path string
@@ -258,6 +312,9 @@ func newHTTPHandler(server *mcp.Server, transport string, guard *alpacamcp.HostO
 	mux.Handle(path, guard.Wrap(h))
 	if signIn != nil {
 		signIn.Routes(mux, path, guard.Wrap)
+	}
+	if pages != nil {
+		pages.Routes(mux) // with their own, stricter host and origin checks
 	}
 	return mux, path
 }

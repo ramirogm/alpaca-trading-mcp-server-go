@@ -14,11 +14,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/alpacamcp"
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/analytics"
+	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/approval"
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin"
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin/signintest"
 )
@@ -86,6 +88,9 @@ type signedInServer struct {
 	alpaca   *fakeAlpaca
 
 	closeAnalytics func() // sends the queued events
+
+	approvals *approval.Store // with web approval
+	pages     *approval.Web
 }
 
 func startServer(t *testing.T, iss *signintest.Issuer, stateless bool) *signedInServer {
@@ -93,15 +98,26 @@ func startServer(t *testing.T, iss *signintest.Issuer, stateless bool) *signedIn
 	return startServerWith(t, iss, stateless, analytics.Config{})
 }
 
-// startServerWith is startServer with analytics configured.
-func startServerWith(t *testing.T, iss *signintest.Issuer, stateless bool, ac analytics.Config) *signedInServer {
+// startServerWith is startServer with analytics configured and, when a wait is
+// given, with web approval on.
+func startServerWith(t *testing.T, iss *signintest.Issuer, stateless bool, ac analytics.Config, approvalWait ...time.Duration) *signedInServer {
 	t.Helper()
 	s := &signedInServer{logs: &syncBuffer{}, messages: &syncBuffer{}, alpaca: newFakeAlpaca(t)}
 	logger := slog.New(slog.NewTextHandler(s.logs, nil))
+	// Bind first so the resource URL is known.
+	var handler http.Handler
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
+	t.Cleanup(hs.Close)
+	s.base, s.url = hs.URL, hs.URL+"/mcp"
+	opts := alpacamcp.Options{Logger: logger}
+	if len(approvalWait) > 0 {
+		s.approvals = approval.NewStore(nil)
+		opts.WebApproval = &alpacamcp.WebApproval{Store: s.approvals, URL: s.base, Wait: approvalWait[0]}
+	}
 	server, err := alpacamcp.NewServer(alpacamcp.Config{
 		APIKey: "test-key", SecretKey: "test-secret", Paper: true, ConfirmOrders: true,
 		TradingBaseURL: s.alpaca.URL, DataBaseURL: s.alpaca.URL,
-	}, alpacamcp.Options{Logger: logger})
+	}, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,11 +127,6 @@ func startServerWith(t *testing.T, iss *signintest.Issuer, stateless bool, ac an
 	s.closeAnalytics = sync.OnceFunc(s.closeAnalytics)
 	t.Cleanup(s.closeAnalytics)
 	msgLog := alpacamcp.NewMessageLog(s.messages)
-	// Bind first so the resource URL is known.
-	var handler http.Handler
-	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
-	t.Cleanup(hs.Close)
-	s.base, s.url = hs.URL, hs.URL+"/mcp"
 
 	var signIn *signin.Auth
 	if iss != nil {
@@ -127,6 +138,11 @@ func startServerWith(t *testing.T, iss *signintest.Issuer, stateless bool, ac an
 		}
 		server.AddReceivingMiddleware(signin.AuditMiddleware(logger))
 	}
+	if s.approvals != nil {
+		if s.pages, err = approval.NewWeb(approval.Config{Enabled: true, URL: s.base}, s.approvals, signIn, logger); err != nil {
+			t.Fatal(err)
+		}
+	}
 	guard := alpacamcp.NewHostOriginGuard("127.0.0.1", nil, nil)
 	if stateless {
 		// Protocol 2026-07-28, where the confirmation state travels through
@@ -136,9 +152,12 @@ func startServerWith(t *testing.T, iss *signintest.Issuer, stateless bool, ac an
 		mux.Handle("/mcp", guard.Wrap(signIn.Protect(msgLog.Handler(mcp.NewStreamableHTTPHandler(
 			func(*http.Request) *mcp.Server { return server },
 			&mcp.StreamableHTTPOptions{DisableLocalhostProtection: true, Stateless: true})))))
+		if s.pages != nil {
+			s.pages.Routes(mux)
+		}
 		handler = mux
 	} else {
-		handler, _ = newHTTPHandler(server, "streamable-http", guard, signIn, msgLog)
+		handler, _ = newHTTPHandler(server, "streamable-http", guard, signIn, msgLog, s.pages)
 	}
 	return s
 }

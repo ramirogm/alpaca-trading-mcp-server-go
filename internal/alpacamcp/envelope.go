@@ -89,7 +89,7 @@ func addGatedTool(s *mcp.Server, tool *mcp.Tool, fn toolFunc, gate *confirmGate)
 	risk := outputRiskByName(tool.Name)
 	if gate != nil {
 		t := *tool
-		t.Description = strings.TrimSpace(t.Description) + confirmDescriptionNote
+		t.Description = strings.TrimSpace(t.Description) + gate.descriptionNote()
 		tool = &t
 	}
 	s.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

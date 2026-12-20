@@ -16,6 +16,8 @@ services:
     environment:
       AUTH_URL: http://localhost:3000
       MCP_RESOURCE_URL: http://localhost:8000/mcp
+      ALPACA_MCP_WEB_APPROVAL: ${ALPACA_MCP_WEB_APPROVAL:-}
+      ALPACA_MCP_APPROVAL_URL: ${ALPACA_MCP_APPROVAL_URL:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     ports:

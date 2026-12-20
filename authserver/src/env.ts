@@ -44,7 +44,23 @@ function dbPath(): string {
   return abs;
 }
 
+/**
+ * The origin of the MCP server's approval pages, or undefined when web
+ * approval is off. Both variables have the same names and meaning as in the
+ * MCP server (internal/approval/config.go).
+ */
+function approvalURL(resource: string): string | undefined {
+  const on = (process.env.ALPACA_MCP_WEB_APPROVAL ?? "").trim().toLowerCase();
+  if (["", "false", "0", "no", "off"].includes(on)) return undefined;
+  if (!["true", "1", "yes", "on"].includes(on)) {
+    throw new Error("ALPACA_MCP_WEB_APPROVAL must be true or false");
+  }
+  return new URL(process.env.ALPACA_MCP_APPROVAL_URL?.trim() || resource).origin;
+}
+
 const authURL = (process.env.AUTH_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+
+const mcpResourceURL = process.env.MCP_RESOURCE_URL ?? "http://localhost:8000/mcp";
 
 export const settings = {
   /** Public origin of this server, e.g. http://localhost:3000. */
@@ -52,7 +68,9 @@ export const settings = {
   /** OAuth issuer: where Better Auth is mounted. */
   issuer: `${authURL}/api/auth`,
   /** The one protected resource tokens are minted for. */
-  mcpResourceURL: process.env.MCP_RESOURCE_URL ?? "http://localhost:8000/mcp",
+  mcpResourceURL,
+  /** Origin of the MCP server's approval pages; undefined when they are off. */
+  approvalURL: approvalURL(mcpResourceURL),
   port: positiveInt("PORT", 3000),
   host: process.env.HOST ?? "127.0.0.1",
   db: dbPath(),

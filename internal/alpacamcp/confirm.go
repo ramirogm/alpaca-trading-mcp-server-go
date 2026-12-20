@@ -38,6 +38,9 @@ import (
 // With sign-in on, the state also names the signed-in user and the OAuth
 // client that made the call, so one person's approval cannot authorize a call
 // made by another person, or by another client of the same person.
+//
+// With Options.WebApproval the person decides on a web page instead; see
+// webapproval.go.
 
 // confirmTools lists the tools that need confirmation, with the title of the
 // checkbox the person ticks.
@@ -62,6 +65,14 @@ const (
 // confirmDescriptionNote is appended to the description of gated tools.
 const confirmDescriptionNote = " The person is asked to confirm before it is sent to Alpaca."
 
+// descriptionNote is the note for the way this gate asks.
+func (g *confirmGate) descriptionNote() string {
+	if g.web != nil {
+		return webApprovalDescriptionNote
+	}
+	return confirmDescriptionNote
+}
+
 // declinedMessage is returned when the person does not confirm.
 const declinedMessage = "The person declined this request. Nothing was sent to Alpaca. " +
 	"Do not retry unless they ask."
@@ -72,6 +83,7 @@ type confirmGate struct {
 	now     func() time.Time
 	logger  *slog.Logger
 	preview *previewer
+	web     *webGate // when set, approval happens on a web page instead
 
 	mu   sync.Mutex
 	used map[string]time.Time // nonce -> expiry of its state
@@ -102,6 +114,9 @@ type confirmState struct {
 // check returns nil when the call may run, or the result to return instead:
 // either a request for confirmation or a refusal.
 func (g *confirmGate) check(ctx context.Context, req *mcp.CallToolRequest, tool string, args map[string]any) *mcp.CallToolResult {
+	if g.web != nil {
+		return g.web.check(ctx, req, tool, args)
+	}
 	if caps := req.ClientCapabilities(); caps == nil || caps.Elicitation == nil ||
 		(caps.Elicitation.Form == nil && caps.Elicitation.URL != nil) {
 		g.logger.Warn("tool ran without human confirmation: client cannot show elicitation forms", "tool", tool)

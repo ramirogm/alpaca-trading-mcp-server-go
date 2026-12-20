@@ -170,20 +170,14 @@ func (a *Auth) Routes(mux *http.ServeMux, localPath string, wrap func(http.Handl
 // it cannot be reached or does not look right. It never fails: the
 // authorization server may simply not have started yet.
 func (a *Auth) CheckAuthServer(ctx context.Context) {
-	u, err := url.Parse(a.cfg.Issuer)
-	if err != nil {
-		return
-	}
-	// RFC 8414 §3.1: insert the well-known segment before the issuer's path.
-	metaURL := u.Scheme + "://" + u.Host + "/.well-known/oauth-authorization-server" + strings.TrimRight(u.Path, "/")
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	meta, err := oauthex.GetAuthServerMeta(ctx, metaURL, a.cfg.Issuer, a.cfg.HTTPClient)
+	meta, err := a.ServerMetadata(ctx)
 	switch {
 	case err != nil:
 		a.logger.Warn("authorization server not reachable yet; sign-in fails until it is", "issuer", a.cfg.Issuer, "error", err)
 	case meta == nil:
-		a.logger.Warn("authorization server has no metadata at the expected URL", "url", metaURL)
+		a.logger.Warn("authorization server has no metadata at the expected URL", "issuer", a.cfg.Issuer)
 	default:
 		if !meta.ClientIDMetadataDocumentSupported {
 			a.logger.Warn("authorization server does not advertise CIMD; Claude Code and opencode will not sign in", "issuer", a.cfg.Issuer)

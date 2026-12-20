@@ -6,3 +6,4 @@
 authserver/node_modules/
 authserver/data/
 authserver/.env
+*.pem

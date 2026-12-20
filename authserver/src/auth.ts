@@ -105,6 +105,8 @@ export function buildOptions(db: Database.Database) {
         grantTypes: ["authorization_code", "refresh_token"],
         // The MCP server writes the email into its audit log.
         customAccessTokenClaims: ({ user }) => (user?.email ? { email: user.email } : {}),
+        // The approval pages show who is signed in (approval-client.ts).
+        customIdTokenClaims: ({ user, scopes }) => (scopes.includes("email") ? { email: user.email } : {}),
       }),
       cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" }),
     ],

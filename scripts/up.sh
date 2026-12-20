@@ -9,6 +9,7 @@
 #   AUTH_URL                 default http://localhost:$AUTH_PORT
 #   ALPACA_MCP_PUBLIC_URL    default http://localhost:$MCP_PORT/mcp
 #   ALPACA_MCP_AUTH_ISSUER   default $AUTH_URL/api/auth
+#   ALPACA_MCP_WEB_APPROVAL  approve orders on a web page (also read from .env)
 #   SIGNIN=off               run the MCP server alone, without sign-in
 # Alpaca keys come from .env in the repository root, as without sign-in.
 set -euo pipefail
@@ -25,6 +26,21 @@ mcp_args=(--transport streamable-http --port "$MCP_PORT")
 if [[ -f .env ]]; then
   mcp_args+=(--env-file .env)
 fi
+
+# setting NAME prints a setting from the environment or, as the MCP server
+# reads it, from .env.
+setting() {
+  if [[ -n "${!1+x}" ]]; then
+    printf '%s' "${!1}"
+  elif [[ -f .env ]]; then
+    sed -n -E "s/^[[:space:]]*(export )?$1[[:space:]]*=[[:space:]]*//p" .env | head -n 1 |
+      sed -E -e 's/[[:space:]]+#.*$//' -e 's/[[:space:]]+$//' -e "s/^\"(.*)\"$/\1/" -e "s/^'(.*)'$/\1/"
+  fi
+}
+# The authorization server needs these two as well, to let the MCP server's
+# approval pages sign people in. It gets nothing else from .env.
+WEB_APPROVAL="$(setting ALPACA_MCP_WEB_APPROVAL)"
+APPROVAL_URL="$(setting ALPACA_MCP_APPROVAL_URL)"
 
 prefix() { awk -v p="$1" '{ print p $0; fflush() }'; }
 
@@ -52,6 +68,7 @@ else
   (
     cd authserver
     export PORT="$AUTH_PORT" AUTH_URL MCP_RESOURCE_URL="$PUBLIC_URL"
+    export ALPACA_MCP_WEB_APPROVAL="$WEB_APPROVAL" ALPACA_MCP_APPROVAL_URL="$APPROVAL_URL"
     exec node --import tsx src/server.ts
   ) > >(prefix "[auth] ") 2>&1 &
   pids+=($!)

@@ -561,8 +561,10 @@ ALPACA_MCP_WEB_APPROVAL=true
    whose call it is can see or decide it.
 3. The page shows whether the account is paper or live, the summary with current
    prices, every argument and which client asked. The person approves or rejects it.
-4. They return to the client and continue. The server checks its own record, and only
-   then sends the order. If they continue first, the call waits up to 30 seconds.
+4. They return to the client and continue. Some clients, such as OpenCode, continue by
+   themselves once the server tells them the person has decided. The server checks its
+   own record, and only then sends the order. If the person continues first, the call
+   waits up to 30 seconds.
 
 An approval is for exactly that call, by that person, through that client. It works
 once, and expires after 5 minutes, as does an undecided request. What the client

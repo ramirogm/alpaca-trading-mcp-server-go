@@ -150,7 +150,7 @@ func showValue(v any) string {
 
 var statusText = map[Status][2]string{
 	Pending:   {"Approve this request?", ""},
-	Approved:  {"Approved", "Return to your app and continue there. The request is sent when the app continues, not before."},
+	Approved:  {"Approved", "Return to your app. If it is still waiting, continue there: the request is sent when the app continues, not before."},
 	Rejected:  {"Rejected", "Nothing was sent to Alpaca. Return to your app."},
 	Withdrawn: {"No longer needed", "Your app closed this request. Nothing was sent to Alpaca."},
 	Used:      {"Done", "Your app has used this approval. Look there for the result."},

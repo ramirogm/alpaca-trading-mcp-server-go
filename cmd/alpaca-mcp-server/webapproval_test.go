@@ -171,6 +171,42 @@ func TestWebApproval(t *testing.T) {
 	}
 }
 
+// Protocol 2025-11-25: a client may keep its prompt open until the server says
+// the person is done, as OpenCode does. Either decision must end the wait.
+func TestWebApprovalTellsTheClientWhenDecided(t *testing.T) {
+	for decision, orders := range map[string]int{"approve": 1, "reject": 0} {
+		t.Run(decision, func(t *testing.T) {
+			iss := signintest.New(t)
+			s := startServerWith(t, iss, false, analytics.Config{}, 10*time.Millisecond)
+			done := make(chan string, 1)
+			opts := linkClient(func(p *mcp.ElicitParams) string {
+				select {
+				case id := <-done:
+					t.Errorf("told the client %q is done before the decision", id)
+				case <-time.After(100 * time.Millisecond):
+				}
+				newBrowser(t).decide(p.URL, decision)
+				select {
+				case id := <-done:
+					if id != p.ElicitationID {
+						t.Errorf("completed %q, want %q", id, p.ElicitationID)
+					}
+				case <-time.After(5 * time.Second):
+					t.Error("the client was never told about the decision")
+				}
+				return "accept"
+			})
+			opts.ElicitationCompleteHandler = func(_ context.Context, r *mcp.ElicitationCompleteNotificationRequest) {
+				done <- r.Params.ElicitationID
+			}
+			cs := connectHTTP(t, s.url, iss.Sign(t, iss.Claims(s.url)), opts)
+			if res, text := buy(t, cs); res.IsError != (orders == 0) || s.alpaca.writeCount() != orders {
+				t.Fatalf("sent %d, want %d; result %s", s.alpaca.writeCount(), orders, text)
+			}
+		})
+	}
+}
+
 // A person often says "done" in the client before pressing Approve.
 func TestWebApprovalWaitsForTheDecision(t *testing.T) {
 	iss := signintest.New(t)

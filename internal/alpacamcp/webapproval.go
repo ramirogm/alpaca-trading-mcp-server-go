@@ -124,11 +124,28 @@ func (g *webGate) check(ctx context.Context, req *mcp.CallToolRequest, tool stri
 	if p := req.Params; p == nil || p.Meta[mcp.MetaKeyClientCapabilities] == nil {
 		// Protocol 2025-11-25 requires an ID; 2026-07-28 removed it.
 		link.ElicitationID = r.ID
+		go g.announceDecision(ctx, req.Session, r.ID, key)
 	}
 	return &mcp.CallToolResult{
 		Content:       []mcp.Content{}, // not nil: see confirmGate.ask
 		InputRequests: mcp.InputRequestMap{confirmInputID: link},
 		RequestState:  r.ID,
+	}
+}
+
+// announceDecision tells the client when the person has decided, so it can
+// continue by itself instead of waiting for them to return and say so. This
+// carries no decision: the client still gets its answer from the store. ctx is
+// the tool call's: it routes the message to the call's stream and ends with
+// the call. Protocol 2026-07-28 has no such message.
+func (g *webGate) announceDecision(ctx context.Context, ss *mcp.ServerSession, id string, key approval.Key) {
+	g.Store.Wait(ctx, id, approval.TTL)
+	if r, ok := g.Store.Find(id, key); ctx.Err() != nil || !ok ||
+		(r.Status != approval.Approved && r.Status != approval.Rejected) {
+		return
+	}
+	if err := ss.NotifyElicitationComplete(ctx, &mcp.ElicitationCompleteParams{ElicitationID: id}); err != nil && ctx.Err() == nil {
+		g.logger.Warn("could not tell the client about the decision", "approval", id, "error", err)
 	}
 }
 

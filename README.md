@@ -137,9 +137,10 @@ To test it:
 2. Decline it first. The tool returns an error saying that nothing was sent to Alpaca.
 3. Ask again, tick the box and submit. The order is placed.
 
-> **Warning:** a client that can't show forms places the order **without asking**, and
-> the server only logs `tool ran without human confirmation`. Use the web page in step 4
-> if you need every order approved.
+> **Warning:** on a paper account, a client that can't show forms places the order
+> **without asking**, and the server only logs `tool ran without human confirmation`.
+> On a live account it refuses instead. Use the web page in step 4 if you need every
+> order approved.
 
 More detail: [Confirming orders](#confirming-orders).
 
@@ -860,10 +861,16 @@ If the person declines, cancels or leaves the box unticked, the tool returns an
 error saying nothing was sent to Alpaca. Non-interactive runs (for example
 `claude -p`) cancel prompts, so their orders are refused.
 
-**Clients that can't show forms** (they don't declare the `elicitation` capability)
-run these tools without asking, as before, and the server logs a warning:
-`tool ran without human confirmation`. To turn confirmations off everywhere, set
-`ALPACA_CONFIRM_ORDERS=false`.
+**Clients that can't show forms** (no `elicitation` capability, or links only):
+
+| Account | What happens |
+|---|---|
+| Live | The tool returns an error with code `confirmation_unavailable` and sends nothing. Use a client with form support, or [approval on a web page](#approving-orders-on-a-web-page), which works in any client |
+| Paper | The tool runs without asking, as before, and the server logs a warning: `tool ran without human confirmation` |
+
+To turn confirmations off everywhere, set `ALPACA_CONFIRM_ORDERS=false`. On a live
+account the server then logs a warning at startup that orders run without anyone
+confirming.
 
 ### Approving orders on a web page
 

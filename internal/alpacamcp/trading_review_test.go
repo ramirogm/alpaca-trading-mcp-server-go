@@ -71,3 +71,14 @@ func TestReviewExactLimitShown(t *testing.T) {
 		t.Fatal("declined order reached broker")
 	}
 }
+
+func TestReviewLiveRequiresConfirmation(t *testing.T) {
+	b := new(reviewBroker)
+	cfg := confirmConfig(reviewURL)
+	cfg.Paper = false // simulated live mode, all HTTP stays in memory
+	cs := connect(t, cfg, b.options())
+	_, failed := call(t, cs, "place_stock_order", map[string]any{"symbol": "AAPL", "side": "buy", "qty": "1", "type": "limit", "limit_price": "170"})
+	if !failed || b.writes.Load() != 0 {
+		t.Fatalf("client lacks forms: isError=%v writes=%d", failed, b.writes.Load())
+	}
+}

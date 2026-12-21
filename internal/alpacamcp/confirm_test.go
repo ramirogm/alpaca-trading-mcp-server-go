@@ -393,6 +393,58 @@ func TestConfirmSkippedWhenClientCannotAsk(t *testing.T) {
 	}
 }
 
+// On a live account the server never runs a gated tool unconfirmed because
+// the client cannot ask; on paper it still does, with a warning.
+func TestConfirmRequiredOnLiveAccounts(t *testing.T) {
+	formsOnly := &mcp.ClientOptions{ElicitationHandler: (&elicitRecorder{response: accept()}).handle}
+	urlOnly := &mcp.ClientOptions{
+		Capabilities: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{URL: &mcp.URLElicitationCapabilities{}}},
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			return &mcp.ElicitResult{Action: "accept"}, nil
+		},
+	}
+	for _, tc := range []struct {
+		name   string
+		paper  bool
+		client *mcp.ClientOptions
+		writes int
+		code   string
+	}{
+		{"live, no elicitation", false, nil, 0, "confirmation_unavailable"},
+		{"live, links only", false, urlOnly, 0, "confirmation_unavailable"},
+		{"live, forms, confirmed", false, formsOnly, 1, ""},
+		{"paper, no elicitation", true, nil, 1, ""},
+	} {
+		for _, tool := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"place_stock_order", buy500},
+			{"close_position", map[string]any{"symbol_or_asset_id": "AAPL", "qty": "1"}},
+			{"close_all_positions", map[string]any{}},
+			{"exercise_options_position", map[string]any{"symbol_or_contract_id": "AAPL250321C00150000"}},
+		} {
+			t.Run(tc.name+"/"+tool.name, func(t *testing.T) {
+				fake := newRoutedAlpaca(t, aaplTrade)
+				cfg := confirmConfig(fake.URL)
+				cfg.Paper = tc.paper
+				cs := connectWith(t, cfg, Options{}, tc.client, nil)
+				data, isErr := call(t, cs, tool.name, tool.args)
+				if n := len(fake.writes()); n != tc.writes {
+					t.Fatalf("writes = %d, want %d (%v)", n, tc.writes, data)
+				}
+				e, _ := data["error"].(map[string]any)
+				if tc.code != "" && (!isErr || e["code"] != tc.code || !strings.Contains(errorMessage(data), "nothing was sent")) {
+					t.Errorf("want %s, got isError=%v %v", tc.code, isErr, data)
+				}
+				if tc.code == "" && isErr {
+					t.Errorf("unexpected error %v", data)
+				}
+			})
+		}
+	}
+}
+
 func TestConfirmOff(t *testing.T) {
 	fake := newRoutedAlpaca(t, aaplTrade)
 	el := &elicitRecorder{response: &mcp.ElicitResult{Action: "decline"}}

@@ -73,6 +73,13 @@ func (g *confirmGate) descriptionNote() string {
 	return confirmDescriptionNote
 }
 
+// liveNeedsFormsMessage is returned on a live account when the client cannot
+// show the confirmation form.
+const liveNeedsFormsMessage = "This is a live account, and this client cannot show the confirmation form " +
+	"(it does not support form elicitation), so nothing was sent to Alpaca. " +
+	"Use a client that supports elicitation forms, or turn on approval on a web page " +
+	"(ALPACA_MCP_WEB_APPROVAL), or, to run without anyone confirming, set ALPACA_CONFIRM_ORDERS=false."
+
 // declinedMessage is returned when the person does not confirm.
 const declinedMessage = "The person declined this request. Nothing was sent to Alpaca. " +
 	"Do not retry unless they ask."
@@ -119,7 +126,14 @@ func (g *confirmGate) check(ctx context.Context, req *mcp.CallToolRequest, tool 
 	}
 	if caps := req.ClientCapabilities(); caps == nil || caps.Elicitation == nil ||
 		(caps.Elicitation.Form == nil && caps.Elicitation.URL != nil) {
-		g.logger.Warn("tool ran without human confirmation: client cannot show elicitation forms", "tool", tool)
+		if !g.preview.paper {
+			// Real money: never run unconfirmed just because the client
+			// cannot ask.
+			g.logger.Warn("refused a live tool call: client cannot show confirmation forms", "tool", tool)
+			return wrapResult(tool, outputRiskByName(tool), errorPayload(liveNeedsFormsMessage,
+				"code", "confirmation_unavailable"), true)
+		}
+		g.logger.Warn("tool ran without human confirmation: client cannot show elicitation forms (paper account)", "tool", tool)
 		return nil
 	}
 

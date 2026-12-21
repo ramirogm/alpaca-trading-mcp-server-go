@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -426,5 +427,43 @@ func TestEnvFileTurnsOnSignIn(t *testing.T) {
 	err := run([]string{"--transport", "streamable-http", "--port", "0", "--env-file", envFile})
 	if err == nil || !strings.Contains(err.Error(), "auth.example.com") {
 		t.Errorf("run = %v, want the issuer from the env file to be checked", err)
+	}
+}
+
+// A typo in a yes/no setting stops the server, from the environment or from
+// --env-file, before anything listens.
+func TestTypoInSettingStopsStartup(t *testing.T) {
+	for _, k := range []string{"ALPACA_API_KEY", "ALPACA_SECRET_KEY", "ALPACA_PAPER_TRADE", "ALPACA_CONFIRM_ORDERS", "TRADING_API_URL", "ALPACA_MCP_AUTH_ISSUER", "ALPACA_MCP_LOG_MESSAGES"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	for _, tc := range []struct{ name, line, want string }{
+		{"paper typo", "ALPACA_PAPER_TRADE=ture", "ALPACA_PAPER_TRADE"},
+		{"confirm typo", "ALPACA_CONFIRM_ORDERS=flase", "ALPACA_CONFIRM_ORDERS"},
+		{"live URL in paper mode", "TRADING_API_URL=https://api.alpaca.markets", "TRADING_API_URL"},
+	} {
+		for _, fromFile := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/file=%v", tc.name, fromFile), func(t *testing.T) {
+				k, v, _ := strings.Cut(tc.line, "=")
+				args := []string{"--transport", "stdio"}
+				body := "ALPACA_API_KEY=test-key\nALPACA_SECRET_KEY=test-secret\n"
+				if fromFile {
+					body += tc.line + "\n"
+				} else {
+					t.Setenv(k, v)
+				}
+				envFile := filepath.Join(t.TempDir(), ".env")
+				if err := os.WriteFile(envFile, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				err := run(append(args, "--env-file", envFile))
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("run = %v, want an error naming %s", err, tc.want)
+				}
+				for _, k := range []string{"ALPACA_API_KEY", "ALPACA_SECRET_KEY", k} {
+					os.Unsetenv(k)
+				}
+			})
+		}
 	}
 }

@@ -34,6 +34,9 @@ type Options struct {
 // operation in the active toolsets, plus the hand-written order, market data
 // and documentation tools, and the ones with an interactive view (apps.go).
 func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: DefaultHTTPTimeout}
 	}

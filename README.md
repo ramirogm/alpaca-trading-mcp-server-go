@@ -465,14 +465,14 @@ docker build -t alpaca-mcp-server-go .
 | ---------------------------- | -------- | ----------------------------- | ----------------------------------------------------------------- |
 | `ALPACA_API_KEY`             | Yes      | —                             | Your Alpaca API key                                               |
 | `ALPACA_SECRET_KEY`          | Yes      | —                             | Your Alpaca secret key                                            |
-| `ALPACA_PAPER_TRADE`         | No       | `true`                        | Set to `false` for live trading                                   |
+| `ALPACA_PAPER_TRADE`         | No       | `true`                        | Set to `false` for live trading. Must be true or false (1/0, yes/no and on/off also work); any other value stops the server |
 | `ALPACA_TOOLSETS`            | No       | all                           | Comma-separated list of toolsets to enable                        |
 | `DATA_API_URL`               | No       | `https://data.alpaca.markets` | Market data base URL (e.g. the sandbox)                           |
-| `TRADING_API_URL`            | No       | paper/live by `ALPACA_PAPER_TRADE` | Trading API base URL override (Go port only)                 |
+| `TRADING_API_URL`            | No       | paper/live by `ALPACA_PAPER_TRADE` | Trading API base URL override (Go port only). Alpaca's paper or live URL must match `ALPACA_PAPER_TRADE`, or the server stops; any other URL (a proxy or a test server) is allowed, and prompts label the account from `ALPACA_PAPER_TRADE` |
 | `ALPACA_MCP_USER_AGENT`      | No       | `APCA-MCP-TRADING/2.4.1 (go-port/0.1.0)` | User-Agent sent to Alpaca; set to empty to send none   |
 | `ALPACA_MCP_ALLOWED_HOSTS`   | No       | loopback + `--host`           | Same as `--allowed-hosts`                                         |
 | `ALPACA_MCP_ALLOWED_ORIGINS` | No       | origins on allowed hosts      | Same as `--allowed-origins`                                       |
-| `ALPACA_CONFIRM_ORDERS`      | No       | `true`                        | Ask the person before money-moving tools run (Go port only); see [Confirming orders](#confirming-orders) |
+| `ALPACA_CONFIRM_ORDERS`      | No       | `true`                        | Ask the person before money-moving tools run (Go port only); see [Confirming orders](#confirming-orders). Must be true or false, like `ALPACA_PAPER_TRADE` |
 | `ALPACA_MCP_CONFIRM_KEY`     | No       | random per process            | Base64 key (16+ bytes) that signs confirmation state; set the same value on every instance behind a load balancer |
 | `ALPACA_MCP_WEB_APPROVAL`    | No       | `false`                       | Approve orders on a web page instead of in the client; needs sign-in. See [Approving orders on a web page](#approving-orders-on-a-web-page) |
 | `ALPACA_MCP_APPROVAL_URL`    | No       | origin of the public URL      | Where browsers reach that page, e.g. `https://localhost:8443`     |
@@ -1128,6 +1128,9 @@ expirations and the contracts near the current price.
   port (see [Interactive views](#interactive-views-mcp-apps)).
 - **Sign-in.** The HTTP transports can require OAuth sign-in, with an audit log
   of who called which tool (see [Sign-in (OAuth)](#sign-in-oauth)).
+- **Strict settings.** `ALPACA_PAPER_TRADE` and `ALPACA_CONFIRM_ORDERS` must be
+  true or false. Any other value, such as the typo `ture`, stops the server with an
+  error, instead of being read as false (live trading, or no confirmation).
 - **Extra settings.** `TRADING_API_URL`, `ALPACA_CONFIRM_ORDERS`,
   `ALPACA_MCP_CONFIRM_KEY`, `--log-messages`, `--allowed-hosts`,
   `--allowed-origins`, `--auth-issuer`, `--public-url`, `--auth-jwks-url`,

@@ -155,7 +155,10 @@ func TestConfigFromEnv(t *testing.T) {
 	t.Setenv("DATA_API_URL", "data.example.com/")
 	t.Setenv("TRADING_API_URL", "")
 	t.Setenv("ALPACA_MCP_USER_AGENT", "custom-client/1.0")
-	cfg := ConfigFromEnv()
+	cfg, err := ConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if cfg.Paper || cfg.TradingURL() != LiveTradingBaseURL {
 		t.Errorf("paper=%v url=%s, want live", cfg.Paper, cfg.TradingURL())
 	}
@@ -171,12 +174,83 @@ func TestConfigFromEnv(t *testing.T) {
 
 	t.Setenv("ALPACA_PAPER_TRADE", "")
 	t.Setenv("ALPACA_MCP_USER_AGENT", " ")
-	cfg = ConfigFromEnv()
+	if cfg, err = ConfigFromEnv(); err != nil {
+		t.Fatal(err)
+	}
 	if !cfg.Paper || cfg.TradingURL() != PaperTradingBaseURL {
 		t.Error("paper trading should be the default")
 	}
 	if cfg.UserAgent != "" {
 		t.Errorf("blank ALPACA_MCP_USER_AGENT should opt out, got %q", cfg.UserAgent)
+	}
+}
+
+// A yes/no setting is read strictly: a typo must not select live trading or
+// turn confirmation off.
+func TestConfigBooleans(t *testing.T) {
+	for _, name := range []string{"ALPACA_PAPER_TRADE", "ALPACA_CONFIRM_ORDERS"} {
+		for v, want := range map[string]bool{
+			"": true, "true": true, " TRUE ": true, "1": true, "yes": true, "On": true,
+			"false": false, "False": false, "0": false, "no": false, " off": false,
+		} {
+			t.Setenv("ALPACA_PAPER_TRADE", "")
+			t.Setenv("ALPACA_CONFIRM_ORDERS", "")
+			t.Setenv("TRADING_API_URL", "")
+			t.Setenv(name, v)
+			cfg, err := ConfigFromEnv()
+			got := cfg.Paper
+			if name == "ALPACA_CONFIRM_ORDERS" {
+				got = cfg.ConfirmOrders
+			}
+			if err != nil || got != want {
+				t.Errorf("%s=%q: got %v, %v; want %v", name, v, got, err, want)
+			}
+		}
+		for _, v := range []string{"ture", "flase", "2", "y", "enabled", "false-ish"} {
+			t.Setenv("ALPACA_PAPER_TRADE", "")
+			t.Setenv("ALPACA_CONFIRM_ORDERS", "")
+			t.Setenv(name, v)
+			if _, err := ConfigFromEnv(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("%s=%q: err = %v, want one naming the variable", name, v, err)
+			}
+		}
+	}
+}
+
+// TRADING_API_URL may not contradict ALPACA_PAPER_TRADE. A custom endpoint
+// (a proxy or a test server) is allowed either way.
+func TestConfigEndpointMatchesMode(t *testing.T) {
+	for _, tc := range []struct {
+		paper, url string
+		ok         bool
+		kind       string
+	}{
+		{"", "", true, EndpointPaper},
+		{"false", "", true, EndpointLive},
+		{"", "https://paper-api.alpaca.markets", true, EndpointPaper},
+		{"false", "https://api.alpaca.markets/", true, EndpointLive},
+		{"false", "https://paper-api.alpaca.markets", false, EndpointPaper},
+		{"", "api.alpaca.markets", false, EndpointLive},
+		{"", "https://API.alpaca.markets.", false, EndpointLive},
+		{"", "http://127.0.0.1:9999", true, EndpointCustom},
+		{"false", "https://proxy.example.com/alpaca", true, EndpointCustom},
+		{"", "ftp://example.com", false, EndpointInvalid},
+	} {
+		t.Setenv("ALPACA_CONFIRM_ORDERS", "")
+		t.Setenv("ALPACA_PAPER_TRADE", tc.paper)
+		t.Setenv("TRADING_API_URL", tc.url)
+		cfg, err := ConfigFromEnv()
+		if (err == nil) != tc.ok || cfg.TradingEndpoint() != tc.kind && tc.ok {
+			t.Errorf("paper=%q url=%q: err %v, kind %s; want ok=%v kind %s", tc.paper, tc.url, err, cfg.TradingEndpoint(), tc.ok, tc.kind)
+		}
+		if err != nil && strings.Contains(err.Error(), "secret") {
+			t.Errorf("error leaks settings: %v", err)
+		}
+	}
+	bad := testConfig(PaperTradingBaseURL)
+	bad.Paper = false
+	if _, err := NewServer(bad, Options{}); err == nil {
+		t.Error("NewServer accepted the paper endpoint in live mode")
 	}
 }
 

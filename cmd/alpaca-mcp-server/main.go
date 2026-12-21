@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -109,13 +110,28 @@ func run(args []string) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slog.SetDefault(logger)
 
-	cfg := alpacamcp.ConfigFromEnv()
+	cfg, err := alpacamcp.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
 	if cfg.APIKey == "" || cfg.SecretKey == "" {
 		return errors.New("ALPACA_API_KEY and ALPACA_SECRET_KEY must be set.\n" +
 			"Set them in your MCP client config's env block or pass --env-file.")
 	}
 	if !cfg.Paper {
 		logger.Warn("LIVE trading is enabled (ALPACA_PAPER_TRADE=false): orders use real money")
+		if !cfg.ConfirmOrders {
+			logger.Warn("LIVE trading with ALPACA_CONFIRM_ORDERS=false: orders, closes and exercises run without asking anyone")
+		}
+	}
+	if cfg.TradingEndpoint() == alpacamcp.EndpointCustom {
+		mode := "paper"
+		if !cfg.Paper {
+			mode = "live"
+		}
+		u, _ := url.Parse(cfg.TradingURL())
+		logger.Info("custom trading endpoint: prompts and pages label the account from ALPACA_PAPER_TRADE",
+			"host", u.Host, "label", mode)
 	}
 
 	opts := alpacamcp.Options{Logger: logger}

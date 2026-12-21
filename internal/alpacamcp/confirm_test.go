@@ -438,12 +438,12 @@ func TestConfirmDescriptionsAndConfig(t *testing.T) {
 	}
 
 	t.Setenv("ALPACA_CONFIRM_ORDERS", "")
-	if !ConfigFromEnv().ConfirmOrders {
-		t.Error("confirmations should be on by default")
+	if cfg, err := ConfigFromEnv(); err != nil || !cfg.ConfirmOrders {
+		t.Errorf("confirmations should be on by default (err %v)", err)
 	}
 	t.Setenv("ALPACA_CONFIRM_ORDERS", "false")
-	if ConfigFromEnv().ConfirmOrders {
-		t.Error("ALPACA_CONFIRM_ORDERS=false should turn confirmations off")
+	if cfg, err := ConfigFromEnv(); err != nil || cfg.ConfirmOrders {
+		t.Errorf("ALPACA_CONFIRM_ORDERS=false should turn confirmations off (err %v)", err)
 	}
 
 	bad := confirmConfig("")

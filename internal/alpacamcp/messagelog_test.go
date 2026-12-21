@@ -62,7 +62,7 @@ func TestMessageLogRecordsToolCall(t *testing.T) {
 	cs := connectWith(t, testConfig(fake.URL), Options{}, nil, nil, newTestMessageLog(logBuf).Transport)
 	call(t, cs, "get_clock", nil)
 
-	raw := logBuf.String()
+	raw := settledLog(t, logBuf, 1)
 	if !strings.Contains(raw, "\n  \"seq\": ") {
 		t.Errorf("log is not indented:\n%s", raw)
 	}
@@ -86,6 +86,22 @@ func TestMessageLogRecordsToolCall(t *testing.T) {
 	}
 }
 
+// settledLog returns the log once it holds the given number of tools/call
+// responses, or after two seconds. The SDK's LoggingTransport logs a message
+// after sending it, so the client can have the answer before the line is
+// written.
+func settledLog(t *testing.T, buf *lockedBuffer, responses int) string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		raw := buf.String()
+		if len(find(logEntries(t, raw), serverToClient, "response", "tools/call")) >= responses || time.Now().After(deadline) {
+			return raw
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestMessageLogShowsConfirmation(t *testing.T) {
 	for _, version := range []string{"", "2025-11-25"} {
 		fake := newRoutedAlpaca(t, aaplTrade)
@@ -96,7 +112,11 @@ func TestMessageLogShowsConfirmation(t *testing.T) {
 			newTestMessageLog(logBuf).Transport)
 		call(t, cs, "place_stock_order", buy500)
 
-		raw := logBuf.String()
+		want := 1 // older protocol: one tools/call
+		if version == "" {
+			want = 2 // ask, then the retry with the answer
+		}
+		raw := settledLog(t, logBuf, want)
 		entries := logEntries(t, raw)
 		calls := find(entries, clientToServer, "request", "tools/call")
 		if version == "" {

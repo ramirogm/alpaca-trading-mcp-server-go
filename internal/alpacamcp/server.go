@@ -81,6 +81,10 @@ func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 				return nil, fmt.Errorf("ALPACA_MCP_CONFIRM_KEY must be base64 of at least 16 bytes")
 			}
 			key = k
+			// Used confirmations are remembered in this process only.
+			opts.Logger.Warn("ALPACA_MCP_CONFIRM_KEY is set: confirmations stay valid across restarts, " +
+				"but which ones were used is kept in memory only, so after a restart a confirmation " +
+				"approved in the last 10 minutes could be accepted again; run one process only")
 		}
 		g, err := newConfirmGate(key, opts.Now, opts.Logger, preview)
 		if err != nil {

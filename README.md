@@ -5,15 +5,17 @@ an [MCP](https://modelcontextprotocol.io) server that lets AI assistants trade s
 options and crypto, manage the portfolio, and read market data through Alpaca's
 Trading and Market Data APIs.
 
-It exposes the same 72 tools, with the same names, descriptions and toolsets, as the
-upstream Python server (v2.4.1), plus two that open an
-[interactive view](#interactive-views-mcp-apps). It ships as a single static binary with no
-Python runtime. It is built on the official
+It has the same 72 tool names and the same toolsets as the upstream Python server
+(v2.4.1), plus two tools that open an [interactive view](#interactive-views-mcp-apps).
+The same names don't mean the same behaviour: this port checks arguments more
+strictly, asks before more tools run, and reports results differently (see
+[Parity with the Python server](#parity-with-the-python-server)). It ships as a single
+static binary with no Python runtime. It is built on the official
 [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk).
 
 > **Paper trading is the default.** Set `ALPACA_PAPER_TRADE=false` only when you mean
-> to trade real money. Order tools are marked `destructiveHint: true` so clients can
-> ask for confirmation.
+> to trade real money. Tools that can cost money ask you to confirm before they run
+> (see [Confirming orders](#confirming-orders)).
 
 ## What this project adds
 
@@ -320,7 +322,11 @@ we haven't confirmed that the app shows the form from step 3. Codex doesn't open
 
 ## How it works
 
-The Go port follows the upstream architecture:
+The Go port follows the upstream architecture. From upstream come the allowlist of
+exposed endpoints and its toolsets, the tool names and most descriptions, and the
+split of order placement into one tool per asset class. The rest is this port's own:
+the Go mapping from OpenAPI to tools below, the per-tool policy and approvals, sign-in,
+the approval page, the interactive views and the process lifecycle.
 
 - **Generated tools.** Most tools are generated at start-up from Alpaca's OpenAPI
   specs, which are embedded in the binary (`internal/alpacamcp/specs/`). Path, query
@@ -329,8 +335,9 @@ The Go port follows the upstream architecture:
   exposed. `registry.go` gives each one its tool name and curated description.
 - **Hand-written tools** replace endpoints that are too complex to generate well:
   - `place_stock_order`, `place_crypto_order` and `place_option_order` split
-    `POST /v2/orders` by asset class. They infer bracket and multi-leg orders, and they
-    report timeouts as "the order MAY have been placed".
+    `POST /v2/orders` by asset class. They infer bracket and multi-leg orders. An
+    order whose answer is lost is reported as `unknown` and looked up by its client
+    order ID (see [When Alpaca's answer is lost](#when-alpacas-answer-is-lost)).
   - `get_stock_bars|quotes|trades` and `get_crypto_bars|quotes|trades` accept
     relative lookbacks (`days`, `hours`, `minutes`), so the model never has to compute
     timestamps.
@@ -474,7 +481,7 @@ docker build -t alpaca-mcp-server-go .
 | `ALPACA_MCP_ALLOWED_HOSTS`   | No       | loopback + `--host`           | Same as `--allowed-hosts`                                         |
 | `ALPACA_MCP_ALLOWED_ORIGINS` | No       | origins on allowed hosts      | Same as `--allowed-origins`                                       |
 | `ALPACA_CONFIRM_ORDERS`      | No       | `true`                        | Ask the person before money-moving tools run (Go port only); see [Confirming orders](#confirming-orders). Must be true or false, like `ALPACA_PAPER_TRADE` |
-| `ALPACA_MCP_CONFIRM_KEY`     | No       | random per process            | Base64 key (16+ bytes) that signs confirmation state; set the same value on every instance behind a load balancer |
+| `ALPACA_MCP_CONFIRM_KEY`     | No       | random per process            | Base64 key (16+ bytes) that signs confirmation state. Leave it unset unless you need confirmations to survive a restart: which ones were used is kept in memory only, so with a fixed key a restart lets one approved in the last 10 minutes be used again. It does not make several processes safe; see [One server process](#one-server-process) |
 | `ALPACA_MCP_WEB_APPROVAL`    | No       | `false`                       | Approve orders on a web page instead of in the client; needs sign-in. See [Approving orders on a web page](#approving-orders-on-a-web-page) |
 | `ALPACA_MCP_APPROVAL_URL`    | No       | origin of the public URL      | Where browsers reach that page, e.g. `https://localhost:8443`     |
 | `ALPACA_MCP_APPROVAL_TLS_CERT`, `ALPACA_MCP_APPROVAL_TLS_KEY` | No | unset        | PEM files; serve that page over HTTPS on the port in `ALPACA_MCP_APPROVAL_URL` |
@@ -575,6 +582,46 @@ On `SIGTERM` or `Ctrl-C` the server shuts down gracefully, within 20 seconds:
 20 seconds fits inside the 30 seconds that ECS and Kubernetes allow before they
 kill a container. Behind a load balancer, set its connection-draining delay to
 about the same time.
+
+A request to Alpaca that is still running when the server is killed has no result,
+and the client sees the call fail. If that call placed an order or changed
+something, check the account (`get_orders` with `status=all`, `get_all_positions`)
+before doing it again: it may have taken effect.
+
+### One server process
+
+Run **one server process** per Alpaca account. Several processes behind a load
+balancer, or several replicas, are not supported. Each process keeps in its own
+memory:
+
+- which confirmations were already used,
+- the requests waiting on the [approval page](#approving-orders-on-a-web-page),
+  and which approvals were already claimed,
+- the MCP sessions of the streamable HTTP and SSE transports.
+
+So with several processes, even with the same `ALPACA_MCP_CONFIRM_KEY`, one
+confirmation can be accepted once by each process, and an approval made on one
+process is unknown to the others. `TestSharedKeyIsNotSharedState` pins this down.
+
+A restart forgets the same things:
+
+- With the default random key, every pending confirmation and approval becomes
+  invalid, and the person is asked again.
+- With a fixed `ALPACA_MCP_CONFIRM_KEY`, confirmations signed before the restart
+  still verify, but the record of which ones were used is gone, so one approved in
+  the last 10 minutes could be accepted a second time. The server logs a warning at
+  startup when the key is set.
+
+**One approval is not one execution at Alpaca.** An approval lets the server send
+the request once, and the server never sends it again by itself. But if Alpaca's
+answer is lost, the outcome is `unknown` (see
+[When Alpaca's answer is lost](#when-alpacas-answer-is-lost)), and a new call with a
+new approval can place a second order. Alpaca refuses a second order with the same
+`client_order_id`, so a caller that reuses its own ID is protected; the ID the
+server makes is new for each call.
+
+Making several processes safe would need shared storage that consumes each
+confirmation and approval atomically, with expiry. This port doesn't have it.
 
 ## Sign-in (OAuth)
 
@@ -888,6 +935,59 @@ To turn confirmations off everywhere, set `ALPACA_CONFIRM_ORDERS=false`. On a li
 account the server then logs a warning at startup that orders run without anyone
 confirming.
 
+### Which clients can confirm
+
+What each client did when we tried it. "Not tested" means we don't know yet.
+
+| Client | Form in the chat | Link to the approval page | Interactive views |
+|---|---|---|---|
+| OpenCode | works | works, and continues by itself once you decide | not tested |
+| Claude Code | works | works | not tested |
+| VS Code (Copilot Chat) | not tested | not tested | works, with `chat.mcp.apps.enabled` on |
+| Codex | not confirmed | declines `http://` links without showing them: use HTTPS or `/approvals` | not tested |
+| Claude Desktop (stdio) | not confirmed | not available: web approval needs HTTP | not tested |
+| ChatGPT desktop | not tested | not tested | not tested |
+| `claude -p` and other runs with nobody to ask | cancels the prompt, so the call is refused | — | — |
+
+What the server does with each kind of client:
+
+| The client supports | Paper account | Live account |
+|---|---|---|
+| Forms | asks in a form | asks in a form |
+| Links only, or nothing | runs the tool, with a warning in the log | refuses: `confirmation_unavailable` |
+| Links, with web approval on | asks on the approval page | asks on the approval page |
+| Nothing, with web approval on | refuses, and points to `/approvals` | refuses, and points to `/approvals` |
+
+### Approval flow
+
+```mermaid
+flowchart TD
+  call["tools/call to a tool that needs approval"] --> args{"Arguments valid?"}
+  args -- no --> bad["invalid_arguments: nothing sent"]
+  args -- yes --> web{"Web approval on?"}
+
+  web -- yes --> open["Record the exact call; send a link to the approval page"]
+  open --> page{"The person, on the page"}
+  page -- rejects --> declined["declined: nothing sent"]
+  page -- "doesn't decide in 5 minutes" --> expired["expired: nothing sent; the next call asks again"]
+  page -- approves --> again["The client calls again"]
+  again --> claim{"Approved, unused, same person and client?"}
+  claim -- yes --> send
+  claim -- "still pending after 30 s" --> pending["approval_pending: nothing sent"]
+
+  web -- no --> forms{"Client shows forms?"}
+  forms -- "no, live" --> refused["confirmation_unavailable: nothing sent"]
+  forms -- "no, paper" --> send
+  forms -- yes --> form["input_required: a form and a signed requestState"]
+  form --> person{"The person, in the form"}
+  person -- "declines or cancels" --> declined
+  person -- "ticks and submits" --> state{"State signed, under 10 minutes old, unused, same tool, arguments and caller?"}
+  state -- "no: replayed, expired, forged or for another call" --> form
+  state -- yes --> send
+
+  send["Sent to Alpaca once"] --> outcome["Outcome: accepted, filled, rejected, not_sent or unknown"]
+```
+
 ### Results of close-all and cancel-all
 
 `close_all_positions` and `cancel_all_orders` act on many positions or orders in
@@ -1006,7 +1106,8 @@ TLS proxy there.
 Limits to know about:
 
 - Requests are kept in memory. A restart forgets them, and the person is asked again.
-  Several instances behind a load balancer aren't supported.
+  Several instances behind a load balancer aren't supported (see
+  [One server process](#one-server-process)).
 - An agent that can control the person's signed-in browser can press Approve.
 - An agent that can read the Alpaca keys, for example from `.env` on the same machine,
   can trade without this server.
@@ -1181,13 +1282,36 @@ expirations and the contracts near the current price.
 * `search_alpaca_api_specs` · `list_alpaca_api_endpoints` · `get_alpaca_endpoint_docs`
 </details>
 
+## Parity with the Python server
+
+What the tests check against upstream v2.4.1:
+
+- **Tool names and count.** `TestToolSetMatchesUpstream` compares the tool list with
+  a list copied by hand from upstream: 72 names, plus the two interactive views.
+- **Toolsets.** `toolsets.go` lists the same endpoints per toolset as upstream, and
+  `TestEveryToolsetOperationExistsInItsSpec` checks each against the bundled specs.
+
+What is **not** checked:
+
+- **Input schemas.** They are generated here from Alpaca's OpenAPI specs, which
+  `scripts/sync-specs.sh` downloads from Alpaca. Nothing compares them with the
+  schemas upstream exposes, and the write tools here refuse arguments upstream
+  ignores.
+- **Descriptions.** Most are copied from upstream; this port changed several (order
+  IDs, close-all, cancel-all), and appends a note to tools that ask for approval.
+- **Results and errors.** Shapes differ on purpose (the envelope, `isError`,
+  outcomes). No test runs the two servers against the same requests.
+- **Performance.** Startup time, memory and latency haven't been measured against
+  upstream.
+
 ## Differences from the Python server
 
 - **Errors set `isError`.** Every error result (API rejection, validation failure,
   timeout) is wrapped in the envelope and sets MCP's `isError: true`. Upstream, the
   hand-written tools return error objects as successful results.
-- **Annotations on generated tools.** Generated tools carry read-only, destructive and
-  idempotent hints derived from their HTTP method.
+- **Annotations on every tool.** Every tool carries read-only, destructive and
+  idempotent hints: read only for lookups, and from a hand-written rule for each tool
+  that changes something (see below).
 - **Per-toolset history tools.** The stock history tools are registered with
   `stock-data` and the crypto ones with `crypto-data`. Upstream registers all six when
   either toolset is enabled.
@@ -1235,7 +1359,11 @@ go vet ./...
 make test              # the Go tests with -race, plus the authorization server's typecheck and e2e
 ```
 
-The tests need no network or credentials. Alpaca's API is faked with `httptest`,
+The tests need no network or credentials. GitHub Actions
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the build, `gofmt`,
+`go vet`, the race tests, and the authorization server's typecheck and end-to-end
+tests on every push to `main` and every pull request, with Go from `go.mod`, Node 22
+and `npm ci`. It is given no secrets. Alpaca's API is faked with `httptest`,
 and the documentation MCP with an in-process fake. Sign-in tests sign their own
 tokens with a test key (`internal/signin/signintest`).
 
@@ -1257,6 +1385,8 @@ go test ./...
 `TestEveryToolsetOperationExistsInItsSpec` and its neighbours fail when an
 allowlisted endpoint is renamed or removed. To expose a new endpoint, add its
 operationId to a toolset in `toolsets.go` and a `ToolDefinition` to `registry.go`.
+If it changes something, it also needs a rule in `policy.go`, or the server won't
+start.
 Set `OutputRisk: RiskExternalText` if it returns third-party prose. Endpoints with
 hand-written tools (`OverrideOperationIDs`) do not pick up spec changes
 automatically; update `orders.go` or `marketdata.go` by hand.

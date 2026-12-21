@@ -1,0 +1,69 @@
+# Build and test on every push and pull request. Everything runs against
+# local fakes: no Alpaca keys, OAuth secrets or network services are needed,
+# and none are given to this workflow.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go build, vet and race tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: go build ./...
+      - name: Formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet
+        run: go vet ./...
+      - name: Tests with the race detector
+        run: go test -race -count=1 ./...
+
+  authserver:
+    name: Authorization server typecheck and sign-in end-to-end tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # The end-to-end tests build and start the Go server.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          # The major version of authserver/Dockerfile's base image.
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: authserver/package-lock.json
+      - name: Install packages from the lockfile
+        working-directory: authserver
+        run: npm ci
+      - name: Typecheck
+        working-directory: authserver
+        run: npm run typecheck
+      - name: End-to-end tests (Go server required)
+        working-directory: authserver
+        env:
+          E2E_REQUIRE_GO: "1"
+        run: npm test

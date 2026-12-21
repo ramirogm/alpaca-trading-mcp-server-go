@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,11 +63,11 @@ func TestPlaceStockOrderValidation(t *testing.T) {
 	data, isErr := call(t, cs, "place_stock_order", map[string]any{
 		"symbol": "AAPL", "side": "buy", "qty": "1", "stop_loss_limit_price": "1",
 	})
-	if !isErr || errorMessage(data) != "stop_loss_limit_price requires stop_loss_stop_price" {
+	if !isErr || errorField(data) != "stop_loss_limit_price" {
 		t.Errorf("got %v", data)
 	}
 	data, isErr = call(t, cs, "place_stock_order", map[string]any{"side": "buy", "qty": "1"})
-	if !isErr || errorMessage(data) != `argument "symbol" is required` {
+	if !isErr || errorField(data) != "symbol" || !strings.Contains(errorMessage(data), `argument "symbol" is required`) {
 		t.Errorf("got %v", data)
 	}
 	if f.count() != 0 {
@@ -124,11 +125,11 @@ func TestPlaceOptionOrderMultiLeg(t *testing.T) {
 
 	before := f.count()
 	data, isErr := call(t, cs, "place_option_order", map[string]any{"qty": "1", "order_class": "mleg"})
-	if !isErr || errorMessage(data) != "Multi-leg orders require the legs parameter" {
+	if !isErr || errorField(data) != "legs" {
 		t.Errorf("got %v", data)
 	}
 	data, isErr = call(t, cs, "place_option_order", map[string]any{"qty": "1", "symbol": "X"})
-	if !isErr || errorMessage(data) != "Single-leg orders require symbol and side" {
+	if !isErr || errorField(data) != "side" {
 		t.Errorf("got %v", data)
 	}
 	if f.count() != before {

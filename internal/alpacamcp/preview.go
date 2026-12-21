@@ -72,22 +72,28 @@ func (p *previewer) equityOrder(ctx context.Context, args map[string]any, kind s
 
 	amount := qty + " " + symbol
 	if qty == "" && notional != "" {
-		amount = usd(notional) + " of " + symbol
+		amount = price(notional) + " of " + symbol
 	}
 	lines := []string{fmt.Sprintf("%s %s %s (time in force: %s).", capitalize(side), amount, priceTerms(args, typ), tif)}
 
 	if tp := text(args, "take_profit_limit_price"); tp != "" {
-		lines = append(lines, "Take profit at "+usd(tp)+".")
+		lines = append(lines, "Take profit at "+price(tp)+".")
 	}
 	if sl := text(args, "stop_loss_stop_price"); sl != "" {
-		line := "Stop loss at " + usd(sl)
+		line := "Stop loss at " + price(sl)
 		if sll := text(args, "stop_loss_limit_price"); sll != "" {
-			line += " (limit " + usd(sll) + ")"
+			line += " (limit " + price(sll) + ")"
 		}
 		lines = append(lines, line+".")
 	}
 	if b, _ := args["extended_hours"].(bool); b {
 		lines = append(lines, "Extended hours allowed.")
+	}
+	if c := text(args, "order_class"); c != "" && c != "simple" {
+		lines = append(lines, "Order class: "+c+".")
+	}
+	if adv := text(args, "advanced_instructions"); adv != "" {
+		lines = append(lines, "Routing instructions: "+adv+".")
 	}
 
 	verb := "cost"
@@ -96,13 +102,13 @@ func (p *previewer) equityOrder(ctx context.Context, args map[string]any, kind s
 	}
 	switch {
 	case qty == "" && notional != "":
-		lines = append(lines, "Amount: "+usd(notional)+".")
+		lines = append(lines, "Amount: "+price(notional)+".")
 	case qty != "" && (typ == "limit" || typ == "stop_limit") && text(args, "limit_price") != "":
 		lines = append(lines, estimateLine(verb, mul(qty, text(args, "limit_price")), ""))
 	case qty != "":
-		price, ok := p.latestTrade(ctx, kind, symbol)
+		last, ok := p.latestTrade(ctx, kind, symbol)
 		if ok {
-			lines = append(lines, estimateLine(verb, mul(qty, price), "last trade "+usd(price)))
+			lines = append(lines, estimateLine(verb, mul(qty, last), "last trade "+price(last)))
 		} else {
 			lines = append(lines, estimateUnavailable)
 		}
@@ -124,7 +130,7 @@ func (p *previewer) optionOrder(ctx context.Context, args map[string]any) []stri
 				net = "credit"
 			}
 			head = fmt.Sprintf("Multi-leg option order, %s × the strategy, limit net %s %s (time in force: %s).",
-				qty, net, usd(strings.TrimPrefix(lp, "-")), tif)
+				qty, net, price(strings.TrimPrefix(lp, "-")), tif)
 		}
 		lines := []string{head}
 		for _, l := range legs {
@@ -150,9 +156,9 @@ func (p *previewer) optionOrder(ctx context.Context, args map[string]any) []stri
 		verb = "proceeds"
 	}
 	if lp := text(args, "limit_price"); lp != "" && (typ == "limit" || typ == "stop_limit") {
-		lines = append(lines, estimateLine(verb, mul(mul(qty, lp), "100"), qty+" × 100 × "+usd(lp)))
-	} else if price, ok := p.latestTrade(ctx, "option", symbol); ok {
-		lines = append(lines, estimateLine(verb, mul(mul(qty, price), "100"), "last trade "+usd(price)+" × 100"))
+		lines = append(lines, estimateLine(verb, mul(mul(qty, lp), "100"), qty+" × 100 × "+price(lp)))
+	} else if last, ok := p.latestTrade(ctx, "option", symbol); ok {
+		lines = append(lines, estimateLine(verb, mul(mul(qty, last), "100"), "last trade "+price(last)+" × 100"))
 	} else {
 		lines = append(lines, estimateUnavailable)
 	}
@@ -166,16 +172,16 @@ func priceTerms(args map[string]any, typ string) string {
 	case "market":
 		return "at market"
 	case "limit":
-		return "limit at " + usd(limit)
+		return "limit at " + price(limit)
 	case "stop":
-		return "stop at " + usd(stop)
+		return "stop at " + price(stop)
 	case "stop_limit":
-		return "stop at " + usd(stop) + ", limit " + usd(limit)
+		return "stop at " + price(stop) + ", limit " + price(limit)
 	case "trailing_stop":
 		if tp := text(args, "trail_percent"); tp != "" {
 			return "trailing stop " + tp + "%"
 		}
-		return "trailing stop " + usd(text(args, "trail_price"))
+		return "trailing stop " + price(text(args, "trail_price"))
 	default:
 		return typ + " order"
 	}
@@ -199,7 +205,7 @@ func (p *previewer) replaceOrder(ctx context.Context, args map[string]any) []str
 	}
 	current := fmt.Sprintf("%s %s %s %s", capitalize(text(order, "side")), text(order, "qty"), text(order, "symbol"), text(order, "type"))
 	if lp := text(order, "limit_price"); lp != "" {
-		current += " at " + usd(lp)
+		current += " at " + price(lp)
 	}
 	return []string{fmt.Sprintf("Replace order %s (%s): %s.", id, current, change)}
 }
@@ -381,6 +387,44 @@ func estimateLine(verb, amount, basis string) string {
 	return line + "."
 }
 
+// price formats a decimal string as dollars without rounding, for the terms
+// of an order: "0.1234" is "$0.1234" and "1000.49" is "$1,000.49". Rounded
+// amounts (usd) are only for figures labelled as estimates.
+func price(s string) string {
+	s = strings.TrimSpace(s)
+	if !plainDecimal.MatchString(s) {
+		if s == "" {
+			return "$?"
+		}
+		return "$" + s
+	}
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign = "-"
+	}
+	s = strings.TrimLeft(s, "+-")
+	whole, frac, _ := strings.Cut(s, ".")
+	if whole == "" {
+		whole = "0"
+	}
+	for len(frac) < 2 {
+		frac += "0"
+	}
+	return sign + "$" + thousands(whole) + "." + frac
+}
+
+// thousands puts commas between groups of three digits.
+func thousands(digits string) string {
+	var b strings.Builder
+	for i, r := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // usd formats a decimal string as dollars: whole dollars with thousands
 // separators from $1,000 up, cents below that.
 func usd(s string) string {
@@ -395,15 +439,7 @@ func usd(s string) string {
 	f = math.Abs(f)
 	var out string
 	if f >= 1000 {
-		whole := strconv.FormatFloat(math.Round(f), 'f', 0, 64)
-		var b strings.Builder
-		for i, r := range whole {
-			if i > 0 && (len(whole)-i)%3 == 0 {
-				b.WriteByte(',')
-			}
-			b.WriteRune(r)
-		}
-		out = "$" + b.String()
+		out = "$" + thousands(strconv.FormatFloat(math.Round(f), 'f', 0, 64))
 	} else {
 		out = "$" + strconv.FormatFloat(f, 'f', 2, 64)
 	}

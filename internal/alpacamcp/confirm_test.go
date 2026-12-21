@@ -341,7 +341,7 @@ func TestEveryMoneyMovingToolAsks(t *testing.T) {
 	}{
 		{"place_stock_order", map[string]any{"symbol": "AAPL", "side": "sell", "qty": "2", "type": "limit", "limit_price": "200"},
 			"Sell 2 AAPL limit at $200.00"},
-		{"place_crypto_order", map[string]any{"symbol": "BTC/USD", "side": "buy", "notional": "1500"}, "Buy $1,500 of BTC/USD"},
+		{"place_crypto_order", map[string]any{"symbol": "BTC/USD", "side": "buy", "notional": "1500"}, "Buy $1,500.00 of BTC/USD"},
 		{"place_option_order", map[string]any{"symbol": "AAPL250321C00150000", "side": "buy", "qty": "2", "type": "limit", "limit_price": "3.20"},
 			"about $640.00"},
 		{"place_option_order", map[string]any{"qty": "1", "type": "limit", "limit_price": "-1.10", "legs": []any{

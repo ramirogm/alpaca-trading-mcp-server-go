@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -87,6 +88,10 @@ func addTool(s *mcp.Server, tool *mcp.Tool, fn toolFunc) {
 // before it runs (see confirm.go). A nil gate means no confirmation.
 func addGatedTool(s *mcp.Server, tool *mcp.Tool, fn toolFunc, gate *confirmGate) {
 	risk := outputRiskByName(tool.Name)
+	write := isWriteTool(tool)
+	if write {
+		tool = closeSchema(tool)
+	}
 	if gate != nil {
 		t := *tool
 		t.Description = strings.TrimSpace(t.Description) + gate.descriptionNote()
@@ -95,12 +100,18 @@ func addGatedTool(s *mcp.Server, tool *mcp.Tool, fn toolFunc, gate *confirmGate)
 	s.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args := map[string]any{}
 		if req.Params != nil {
-			raw := bytes.TrimSpace(req.Params.Arguments)
-			if len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-				if err := json.Unmarshal(raw, &args); err != nil {
-					return wrapResult(tool.Name, risk, errorPayload("arguments must be a JSON object: "+err.Error()), true), nil
-				}
+			if err := decodeArgs(req.Params.Arguments, &args); err != nil {
+				return wrapResult(tool.Name, risk, errorPayload("arguments must be a JSON object: "+err.Error()), true), nil
 			}
+		}
+		if write {
+			// Before the gate, so that nobody is asked to approve a call
+			// that is wrong, and the approval covers the checked values.
+			checked, err := checkWriteArgs(tool, args)
+			if err != nil {
+				return wrapResult(tool.Name, risk, invalidArgsPayload(err), true), nil
+			}
+			args = checked
 		}
 		if gate != nil {
 			if res := gate.check(ctx, req, tool.Name, args); res != nil {
@@ -110,6 +121,35 @@ func addGatedTool(s *mcp.Server, tool *mcp.Tool, fn toolFunc, gate *confirmGate)
 		payload, isErr := fn(ctx, args)
 		return wrapResult(tool.Name, risk, payload, isErr), nil
 	})
+}
+
+// decodeArgs decodes tool arguments, keeping numbers exactly as written
+// (json.Number) rather than rounding them to float64.
+func decodeArgs(raw json.RawMessage, args *map[string]any) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(args); err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("unexpected data after the arguments object")
+	}
+	return nil
+}
+
+// invalidArgsPayload explains why a write call was refused before anything
+// was sent.
+func invalidArgsPayload(err error) map[string]any {
+	extra := []any{"code", "invalid_arguments"}
+	var ae *argError
+	if errors.As(err, &ae) && ae.Field != "" {
+		extra = append(extra, "field", ae.Field)
+	}
+	return errorPayload(err.Error()+". Nothing was sent to Alpaca; fix the arguments and call again.", extra...)
 }
 
 // errorPayload builds the standard {"error": {...}} payload returned to the

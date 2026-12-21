@@ -271,6 +271,28 @@ func TestWebApprovalWithoutLinkSupport(t *testing.T) {
 	}
 }
 
+// A wrong call is refused before an approval request is opened: nobody is
+// asked to approve it, and nothing is sent.
+func TestWebApprovalRefusesInvalidCallsFirst(t *testing.T) {
+	iss := signintest.New(t)
+	s := startServerWith(t, iss, true, analytics.Config{}, 10*time.Millisecond)
+	cs := connectHTTP(t, s.url, iss.Sign(t, iss.Claims(s.url)), linkClient(func(*mcp.ElicitParams) string {
+		t.Error("the person was asked to approve an invalid call")
+		return "decline"
+	}))
+	res, text := tryTool(t, cs, &mcp.CallToolParams{Name: "close_position",
+		Arguments: map[string]any{"symbol_or_asset_id": "AAPL", "quantity": 1}})
+	if !res.IsError || !strings.Contains(text, `"code":"invalid_arguments"`) || !strings.Contains(text, `"field":"quantity"`) {
+		t.Fatalf("want invalid_arguments for quantity, got %s", text)
+	}
+	if n := s.alpaca.writeCount(); n != 0 {
+		t.Fatalf("sent %d writes", n)
+	}
+	if _, page := newBrowser(t).open(s.base + "/approvals"); regexp.MustCompile(`href="/approvals/[\w-]{22}"`).MatchString(page) {
+		t.Fatalf("an approval request was opened:\n%s", page)
+	}
+}
+
 // Nothing a client sends counts as approval, and neither does another person.
 func TestWebApprovalCannotBeForged(t *testing.T) {
 	iss := signintest.New(t)

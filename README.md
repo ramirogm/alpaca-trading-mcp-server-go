@@ -816,9 +816,30 @@ plain words, with an estimate where the server can make one. For example:
 Estimated cost about $95,000 (last trade $190.00).
 ```
 
+Prices and sizes in the summary are shown exactly as they will be sent: a limit of
+`0.1234` reads `$0.1234`. Only figures labelled "about" are rounded.
 Estimates come from the order's limit price, or from the latest trade, the current
 position or the order being replaced. If a lookup fails, the summary says
 "Estimate unavailable" and the prompt is still shown.
+
+**Arguments are checked before anyone is asked.** Every tool that changes
+something refuses a call with an argument it doesn't know (such as `quantity` for
+`qty`), a value of the wrong type (such as the string `"true"` for a yes/no
+field), or terms that don't fit together: both `qty` and `notional`, a
+`limit_price` on a market order, a limit order without one, a size that is empty,
+null, zero or negative, or more than 100 percent. The error names the field, sets
+`isError` and says nothing was sent. This happens with confirmation on or off and
+with web approval, so nobody is asked to approve a call that can't be what was
+meant. Whether Alpaca accepts an order for your account and the session is still
+Alpaca's decision.
+
+`close_position` with only a symbol still closes the whole position, as upstream,
+and the summary says "Close all of your … position". A size that is present but
+unusable is an error, never a full close.
+
+The summary, the approval and the request sent to Alpaca are all built from the
+same checked arguments, so changing any term (even `170` to `170.5`) needs a new
+approval.
 
 How it works on the wire:
 
@@ -1092,9 +1113,14 @@ expirations and the contracts near the current price.
   `stock-data` and the crypto ones with `crypto-data`. Upstream registers all six when
   either toolset is enabled.
 - **Decimals as strings or numbers.** Order quantities and prices accept JSON strings
-  or numbers, and are always sent to Alpaca as strings.
+  or numbers, and are always sent to Alpaca as strings, digit for digit: arguments
+  are decoded without float rounding.
 - **Exact numbers.** API responses are passed through with exact decimal numbers; no
   float rounding.
+- **Strict arguments for write tools.** Tools that change something refuse unknown
+  arguments, wrong types and conflicting order terms before anything is sent (see
+  [Confirming orders](#confirming-orders)), and their schemas say
+  `additionalProperties: false`. Upstream ignores unknown arguments.
 - **Order confirmation.** Money-moving tools ask the person to confirm through
   elicitation before they run (see [Confirming orders](#confirming-orders)). Upstream
   places them straight away.

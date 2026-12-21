@@ -168,6 +168,16 @@ func errorMessage(data map[string]any) string {
 	return s
 }
 
+// errorField returns the argument an invalid_arguments error names.
+func errorField(data map[string]any) string {
+	e, _ := data["error"].(map[string]any)
+	if e["code"] != "invalid_arguments" {
+		return ""
+	}
+	s, _ := e["field"].(string)
+	return s
+}
+
 // fakeDocs is a DocsCaller that records calls and returns a canned result.
 type fakeDocs struct {
 	mu     sync.Mutex

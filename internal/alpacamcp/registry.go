@@ -83,8 +83,10 @@ var Tools = map[string]ToolDefinition{
 		Description: "Cancel a specific order by its ID.",
 	},
 	"deleteAllOrders": {
-		Name:        "cancel_all_orders",
-		Description: "Cancel all open orders.",
+		Name: "cancel_all_orders",
+		Description: "Cancel all open orders. Returns an outcome (accepted, rejected, mixed, unknown or " +
+			"nothing_to_do), counts, and one result per order. An accepted cancel can still lose to a fill: " +
+			"check get_orders for the final state.",
 	},
 
 	// --- Trading: Positions ---
@@ -105,10 +107,10 @@ var Tools = map[string]ToolDefinition{
 	"deleteAllOpenPositions": {
 		Name: "close_all_positions",
 		Description: "Closes all open long and short positions by placing a closing order for each. " +
-			"Returns one result per position: check every result's status, because a " +
-			"position that could not be closed is reported as an error even when the " +
-			"call as a whole succeeds. If the market is closed, the closing orders remain " +
-			"queued and execute at the next market open.",
+			"Returns an outcome (accepted, rejected, mixed, unknown or nothing_to_do), counts, and one " +
+			"result per position. Accepted means a closing order was accepted, not that the position is " +
+			"closed. Never call it again after a mixed or unknown outcome: deal with each position on its " +
+			"own. If the market is closed, the closing orders remain queued and execute at the next market open.",
 	},
 	"optionExercise": {
 		Name:        "exercise_options_position",

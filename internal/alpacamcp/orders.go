@@ -14,16 +14,6 @@ import (
 const clientOrderIDDesc = "Unique idempotency key. If the request times out, you can safely retry " +
 	"with the same value — the API will reject duplicates. Recommended for every order."
 
-func orderAnnotations(title string) *mcp.ToolAnnotations {
-	return &mcp.ToolAnnotations{
-		Title:           title,
-		ReadOnlyHint:    false,
-		DestructiveHint: ptr(true),
-		IdempotentHint:  false,
-		OpenWorldHint:   ptr(true),
-	}
-}
-
 // postOrder submits an order. A timeout is reported explicitly, because the
 // request may have reached Alpaca even though no response arrived: a blind
 // retry could place a duplicate order.
@@ -55,7 +45,7 @@ func registerOrderTools(s *mcp.Server, c *apiClient, gate *confirmGate) {
 	addGatedTool(s, &mcp.Tool{
 		Name:        "place_stock_order",
 		Description: "Place a stock or ETF order.",
-		Annotations: orderAnnotations("Place Stock Order"),
+		Annotations: policyAnnotations("place_stock_order", "Place Stock Order"),
 		InputSchema: objectSchema([]string{"symbol", "side"}, schema{
 			"symbol":   stringProp(`Stock ticker (e.g., "AAPL", "SPY").`),
 			"side":     stringProp(`"buy" or "sell".`),
@@ -139,7 +129,7 @@ func registerOrderTools(s *mcp.Server, c *apiClient, gate *confirmGate) {
 	addGatedTool(s, &mcp.Tool{
 		Name:        "place_crypto_order",
 		Description: "Place a cryptocurrency order.",
-		Annotations: orderAnnotations("Place Crypto Order"),
+		Annotations: policyAnnotations("place_crypto_order", "Place Crypto Order"),
 		InputSchema: objectSchema([]string{"symbol", "side"}, schema{
 			"symbol":   stringProp(`Crypto pair (e.g., "BTC/USD", "ETH/USD").`),
 			"side":     stringProp(`"buy" or "sell".`),
@@ -177,7 +167,7 @@ func registerOrderTools(s *mcp.Server, c *apiClient, gate *confirmGate) {
 			"For single-leg orders, provide symbol, side, and qty. " +
 			`For multi-leg orders, provide qty, legs, and optionally order_class="mleg" (auto-inferred). ` +
 			"Symbol and side on the parent are not needed for multi-leg.",
-		Annotations: orderAnnotations("Place Option Order"),
+		Annotations: policyAnnotations("place_option_order", "Place Option Order"),
 		InputSchema: objectSchema([]string{"qty"}, schema{
 			"qty": decimalProp("Number of contracts. Required for both single-leg and multi-leg orders. " +
 				"For multi-leg, this is the strategy multiplier — each leg's ratio_qty is scaled by this " +

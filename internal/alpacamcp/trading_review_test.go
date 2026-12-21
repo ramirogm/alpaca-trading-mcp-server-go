@@ -82,3 +82,20 @@ func TestReviewLiveRequiresConfirmation(t *testing.T) {
 		t.Fatalf("client lacks forms: isError=%v writes=%d", failed, b.writes.Load())
 	}
 }
+
+func TestReviewPartialCloseIsNotIdempotent(t *testing.T) {
+	b := new(reviewBroker)
+	cs := connect(t, testConfig(reviewURL), b.options())
+	if a := listTools(t, cs)["close_position"].Annotations; a != nil && a.IdempotentHint {
+		t.Error("repeating a one-share close can submit a second closing order")
+	}
+}
+
+func TestReviewAllClosesRejected(t *testing.T) {
+	b := new(reviewBroker)
+	cs := connect(t, testConfig(reviewURL), b.options())
+	data, failed := call(t, cs, "close_all_positions", map[string]any{})
+	if !failed || b.writes.Load() != 1 {
+		t.Errorf("all items rejected in HTTP 207: isError=%v writes=%d data=%v", failed, b.writes.Load(), data)
+	}
+}

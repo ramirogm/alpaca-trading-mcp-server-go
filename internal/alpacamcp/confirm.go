@@ -42,18 +42,6 @@ import (
 // With Options.WebApproval the person decides on a web page instead; see
 // webapproval.go.
 
-// confirmTools lists the tools that need confirmation, with the title of the
-// checkbox the person ticks.
-var confirmTools = map[string]string{
-	"place_stock_order":         "Place this order",
-	"place_crypto_order":        "Place this order",
-	"place_option_order":        "Place this order",
-	"replace_order_by_id":       "Replace this order",
-	"close_position":            "Close this position",
-	"close_all_positions":       "Close all positions",
-	"exercise_options_position": "Exercise this contract",
-}
-
 const (
 	confirmInputID   = "confirm"
 	confirmField     = "confirm"
@@ -182,10 +170,7 @@ func (g *confirmGate) ask(ctx context.Context, tool string, args map[string]any,
 		return wrapResult(tool, outputRiskByName(tool),
 			errorPayload("could not prepare the confirmation: "+err.Error()), true)
 	}
-	title := confirmTools[tool]
-	if title == "" {
-		title = "Confirm"
-	}
+	title := approvalTitle(tool)
 	return &mcp.CallToolResult{
 		// The SDK always writes a content field. An empty list keeps it a
 		// valid array; nil would put "content": null on the wire.

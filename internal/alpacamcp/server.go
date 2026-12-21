@@ -98,7 +98,7 @@ func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 		return nil, errors.New("web approval needs order confirmation on (ALPACA_CONFIRM_ORDERS)")
 	}
 	gateFor := func(name string) *confirmGate {
-		if _, ok := confirmTools[name]; ok {
+		if needsApproval(name) {
 			return gate
 		}
 		return nil
@@ -134,7 +134,11 @@ func NewServer(cfg Config, opts Options) (*mcp.Server, error) {
 			if err != nil {
 				return nil, err
 			}
-			addGatedTool(server, t.mcpTool(), t.call, gateFor(def.Name))
+			tool, err := t.mcpTool()
+			if err != nil {
+				return nil, err
+			}
+			addGatedTool(server, tool, t.call, gateFor(def.Name))
 		}
 	}
 

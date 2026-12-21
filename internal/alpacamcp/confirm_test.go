@@ -169,6 +169,15 @@ var aaplTrade = map[string]routeReply{
 	"POST /v2/orders":              {200, `{"id":"o-1","status":"accepted"}`},
 }
 
+// batchRoutes is aaplTrade plus a 207 reply, with every item accepted, for
+// each batch tool.
+var batchRoutes = map[string]routeReply{
+	"GET /v2/stocks/trades/latest": aaplTrade["GET /v2/stocks/trades/latest"],
+	"POST /v2/orders":              aaplTrade["POST /v2/orders"],
+	"DELETE /v2/positions":         {207, `[{"symbol":"AAPL","status":200,"body":{"id":"o-2","status":"accepted"}}]`},
+	"DELETE /v2/orders":            {207, `[{"id":"o-1","status":200}]`},
+}
+
 var buy500 = map[string]any{"symbol": "AAPL", "side": "buy", "qty": "500"}
 
 func TestConfirmAcceptPlacesOrder(t *testing.T) {
@@ -423,9 +432,13 @@ func TestConfirmRequiredOnLiveAccounts(t *testing.T) {
 			{"close_position", map[string]any{"symbol_or_asset_id": "AAPL", "qty": "1"}},
 			{"close_all_positions", map[string]any{}},
 			{"exercise_options_position", map[string]any{"symbol_or_contract_id": "AAPL250321C00150000"}},
+			{"do_not_exercise_options_position", map[string]any{"symbol_or_contract_id": "AAPL250321C00150000"}},
+			{"cancel_all_orders", map[string]any{}},
+			{"update_account_config", map[string]any{"no_shorting": true}},
+			{"create_locate", map[string]any{"symbol": "TSLA", "qty": 100}},
 		} {
 			t.Run(tc.name+"/"+tool.name, func(t *testing.T) {
-				fake := newRoutedAlpaca(t, aaplTrade)
+				fake := newRoutedAlpaca(t, batchRoutes)
 				cfg := confirmConfig(fake.URL)
 				cfg.Paper = tc.paper
 				cs := connectWith(t, cfg, Options{}, tc.client, nil)
@@ -480,7 +493,13 @@ func TestConfirmEstimateUnavailable(t *testing.T) {
 func TestConfirmDescriptionsAndConfig(t *testing.T) {
 	cs := connect(t, confirmConfig("http://127.0.0.1:1"), Options{})
 	tools := listTools(t, cs)
-	for name := range confirmTools {
+	for name, p := range writePolicies {
+		if p.Approval == "" {
+			if strings.Contains(tools[name].Description, "confirm before") {
+				t.Errorf("%s needs no approval but its description says it does", name)
+			}
+			continue
+		}
 		if !strings.HasSuffix(tools[name].Description, confirmDescriptionNote) {
 			t.Errorf("%s: description %q lacks the confirmation note", name, tools[name].Description)
 		}

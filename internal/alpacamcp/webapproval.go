@@ -12,7 +12,7 @@ import (
 	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin"
 )
 
-// WebApproval makes the tools in confirmTools wait for an approval that the
+// WebApproval makes the tools that need approval (policy.go) wait for an approval that the
 // signed-in person gives on a web page (internal/approval), instead of one
 // the client reports.
 type WebApproval struct {

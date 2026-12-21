@@ -375,13 +375,17 @@ func buildGenTool(doc map[string]any, op Operation, def ToolDefinition, client *
 }
 
 // mcpTool returns the MCP tool definition.
-func (t *genTool) mcpTool() *mcp.Tool {
+func (t *genTool) mcpTool() (*mcp.Tool, error) {
+	a, err := policyFor(t.def.Name, t.op.Method, titleFromName(t.def.Name))
+	if err != nil {
+		return nil, err
+	}
 	return &mcp.Tool{
 		Name:        t.def.Name,
 		Description: t.def.Description,
 		InputSchema: t.schema,
-		Annotations: annotationsForMethod(t.op.Method, titleFromName(t.def.Name)),
-	}
+		Annotations: a,
+	}, nil
 }
 
 // call executes the operation with the given arguments.
@@ -454,31 +458,18 @@ func (t *genTool) call(ctx context.Context, args map[string]any) (any, bool) {
 	if err != nil {
 		if isTimeout(err) {
 			return errorPayload("Request timed out waiting for Alpaca's response. "+
-				"If this call changes state, it MAY have been applied: check before retrying.", "timeout", true), true
+				"If this call changes state, it MAY have been applied: check the account's orders and "+
+				"positions before doing anything else, and do not call it again until you have.", "timeout", true), true
 		}
 		return errorPayload("HTTP transport error: " + err.Error()), true
 	}
 	if resp.Status >= 400 {
 		return apiErrorPayload(fmt.Sprintf("Alpaca API returned HTTP %d", resp.Status), resp), true
 	}
-	return successPayload(resp), false
-}
-
-// annotationsForMethod derives MCP tool hints from the HTTP method.
-func annotationsForMethod(method, title string) *mcp.ToolAnnotations {
-	a := &mcp.ToolAnnotations{Title: title, OpenWorldHint: ptr(true)}
-	switch method {
-	case http.MethodGet, http.MethodHead:
-		a.ReadOnlyHint = true
-		a.DestructiveHint = ptr(false)
-		a.IdempotentHint = true
-	case http.MethodPut, http.MethodDelete:
-		a.DestructiveHint = ptr(true)
-		a.IdempotentHint = true
-	default:
-		a.DestructiveHint = ptr(true)
+	if k, ok := batchTools[t.def.Name]; ok {
+		return interpretBatch(k, resp)
 	}
-	return a
+	return successPayload(resp), false
 }
 
 // titleFromName turns "get_account_info" into "Get Account Info".

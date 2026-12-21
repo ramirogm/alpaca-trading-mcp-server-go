@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -54,6 +56,14 @@ func (p *previewer) summary(ctx context.Context, tool string, args map[string]an
 		lines = p.closeAll(ctx, args)
 	case "exercise_options_position":
 		lines = p.exercise(ctx, args)
+	case "do_not_exercise_options_position":
+		lines = p.doNotExercise(ctx, args)
+	case "cancel_all_orders":
+		lines = p.cancelAll(ctx)
+	case "update_account_config":
+		lines = p.accountConfig(ctx, args)
+	case "create_locate":
+		lines = p.locate(args)
 	default:
 		lines = []string{"Run " + tool + "."}
 	}
@@ -275,6 +285,107 @@ func (p *previewer) exercise(ctx context.Context, args map[string]any) []string 
 	return []string{line, fmt.Sprintf("You hold %s contract(s) of %s.", text(pos, "qty"), text(pos, "symbol"))}
 }
 
+func (p *previewer) doNotExercise(ctx context.Context, args map[string]any) []string {
+	sym := text(args, "symbol_or_contract_id")
+	lines := []string{
+		"Do NOT exercise option contract " + sym + " at expiry.",
+		"If it expires in the money it will not be exercised, and its value can be lost.",
+	}
+	pos, ok := p.getObject(ctx, p.trading, "/v2/positions/"+url.PathEscape(sym), nil)
+	if !ok {
+		return append(lines, "Could not read the current position.")
+	}
+	return append(lines, fmt.Sprintf("You hold %s contract(s) of %s.", text(pos, "qty"), text(pos, "symbol")))
+}
+
+func (p *previewer) cancelAll(ctx context.Context) []string {
+	lines := []string{"Cancel ALL open orders."}
+	resp, err := p.trading.do(ctx, http.MethodGet, "/v2/orders", url.Values{"status": {"open"}, "limit": {"500"}}, nil, nil)
+	if err != nil || resp.Status >= 400 {
+		return append(lines, "Could not read the open orders.")
+	}
+	v, err := decodeJSON(resp.Body)
+	list, ok := v.([]any)
+	if err != nil || !ok {
+		return append(lines, "Could not read the open orders.")
+	}
+	if len(list) == 0 {
+		return append(lines, "You have no open orders.")
+	}
+	protective := 0
+	syms := map[string]bool{}
+	var order []string
+	for _, item := range list {
+		o, _ := item.(map[string]any)
+		switch text(o, "type") {
+		case "stop", "stop_limit", "trailing_stop":
+			protective++
+		}
+		if sym := text(o, "symbol"); sym != "" && !syms[sym] {
+			syms[sym] = true
+			order = append(order, sym)
+		}
+	}
+	if len(order) > 10 {
+		order = append(order[:10:10], fmt.Sprintf("and %d more", len(syms)-10))
+	}
+	lines = append(lines, fmt.Sprintf("%d open order(s), for %s.", len(list), strings.Join(order, ", ")))
+	if protective > 0 {
+		lines = append(lines, fmt.Sprintf("%d of them are stop or trailing-stop orders; cancelling them removes that protection.", protective))
+	}
+	return lines
+}
+
+func (p *previewer) accountConfig(ctx context.Context, args map[string]any) []string {
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		if args[k] != nil {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	current, ok := p.getObject(ctx, p.trading, "/v2/account/configurations", nil)
+	lines := []string{"Change these account settings:"}
+	for _, k := range keys {
+		to := text(args, k)
+		if ok && current[k] != nil {
+			from := text(current, k)
+			if from == to {
+				lines = append(lines, fmt.Sprintf("- %s: stays %s.", k, to))
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("- %s: from %s to %s.", k, from, to))
+		} else {
+			lines = append(lines, fmt.Sprintf("- %s: set to %s.", k, to))
+		}
+	}
+	if !ok {
+		lines = append(lines, "Could not read the current settings.")
+	}
+	if b, _ := args["suspend_trade"].(bool); b {
+		lines = append(lines, "New orders will be blocked until this is turned off.")
+	}
+	return lines
+}
+
+func (p *previewer) locate(args map[string]any) []string {
+	qty, sym := text(args, "qty"), text(args, "symbol")
+	lines := []string{fmt.Sprintf("Request a locate to borrow %s shares of %s for a short sale.", qty, sym)}
+	if lp := text(args, "limit_price"); lp != "" {
+		line := "Fee: at most " + price(lp) + " per share"
+		if total := mulExact(qty, lp); total != "" {
+			line += ", so at most " + price(total) + " in all"
+		}
+		lines = append(lines, line+".")
+	} else {
+		lines = append(lines, "Fee: any fee Alpaca quotes is accepted (no limit price).")
+	}
+	if b, _ := args["all_or_none"].(bool); b {
+		lines = append(lines, "All or none: refused unless every share is available.")
+	}
+	return lines
+}
+
 // --- lookups ---
 
 func (p *previewer) getObject(ctx context.Context, c *apiClient, path string, q url.Values) (map[string]any, bool) {
@@ -364,6 +475,26 @@ func capitalize(s string) string {
 func parseNum(s string) (float64, bool) {
 	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 	return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+// mulExact multiplies two plain decimal strings exactly; it returns "" if
+// either is not one.
+func mulExact(a, b string) string {
+	if !plainDecimal.MatchString(a) || !plainDecimal.MatchString(b) {
+		return ""
+	}
+	x, ok1 := new(big.Rat).SetString(a)
+	y, ok2 := new(big.Rat).SetString(b)
+	if !ok1 || !ok2 {
+		return ""
+	}
+	places := 0
+	for _, s := range []string{a, b} {
+		if _, frac, ok := strings.Cut(s, "."); ok {
+			places += len(frac)
+		}
+	}
+	return new(big.Rat).Mul(x, y).FloatString(places)
 }
 
 // mul multiplies two decimal strings; it returns "" if either is not a number.

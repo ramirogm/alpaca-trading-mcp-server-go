@@ -47,8 +47,12 @@ func badArg(field, format string, a ...any) *argError {
 }
 
 // isWriteTool reports whether a tool can change something, and so has its
-// arguments checked. Tools without annotations count as write tools.
+// arguments checked. A tool in writePolicies always is, whatever its hints
+// say; so is any other tool not marked read only.
 func isWriteTool(t *mcp.Tool) bool {
+	if _, ok := writePolicies[t.Name]; ok {
+		return true
+	}
 	return t.Annotations == nil || !t.Annotations.ReadOnlyHint
 }
 

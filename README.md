@@ -23,7 +23,7 @@ clients. All of them are optional, except order confirmation, which is on by def
 
 | Feature | What it does | Turn it on |
 |---|---|---|
-| [Order confirmation](#confirming-orders) | Before an order, a replacement, a close or an exercise, the client shows **you** a form with a plain-language summary and a cost estimate. Nothing reaches Alpaca until you confirm. The answer is checked by the server, so the model can't confirm for you or reuse an approval for another order | On by default; `ALPACA_CONFIRM_ORDERS=false` turns it off |
+| [Order confirmation](#confirming-orders) | Before an order, a replacement, a close, an exercise or another step that can cost money or protection, the client shows **you** a form with a plain-language summary and a cost estimate. Nothing reaches Alpaca until you confirm. The answer is checked by the server, so the model can't confirm for you or reuse an approval for another order | On by default; `ALPACA_CONFIRM_ORDERS=false` turns it off |
 | [Approval on a web page](#approving-orders-on-a-web-page) | You approve or reject each order on a page served by this server, after signing in, so the client can't answer for you either. An approval is for one exact call and expires after 5 minutes | `ALPACA_MCP_WEB_APPROVAL=true`, with sign-in |
 | [Sign-in (OAuth)](#sign-in-oauth) | The HTTP server only answers people you added, signed in with a password or Google. Clients such as Claude Code, OpenCode, VS Code and Codex sign in by themselves, and you approve each client once | `make up` |
 | [Audit log](#audit-log) | One line per tool call: who, through which client, and the outcome | With sign-in |
@@ -726,7 +726,8 @@ time=2026-12-17T16:03:24.118Z level=INFO msg="tool call" tool=place_stock_order 
 | `user`        | the person's ID in the authorization server (the token's `sub`)            |
 | `email`       | the person's email                                                         |
 | `client`      | the client's ID: its CIMD URL                                              |
-| `outcome`     | `ok`, `tool_error`, `protocol_error`, or `input_required` (the person was asked to [confirm](#confirming-orders); the confirmed retry is logged on its own line) |
+| `outcome`     | `ok`, `tool_error`, `protocol_error`, `input_required` (the person was asked to [confirm](#confirming-orders); the confirmed retry is logged on its own line), `mixed` (a batch with some items accepted and some rejected) or `unknown` (a batch item whose result isn't known) |
+| `items_accepted`, `items_rejected`, `items_unknown` | for [batch tools](#results-of-close-all-and-cancel-all) only: how many items had each outcome. Symbols, order IDs and messages are never logged |
 
 Requests that are turned away are logged too, with the path and reason:
 
@@ -802,12 +803,27 @@ to confirm, using MCP [elicitation](https://modelcontextprotocol.io/specificatio
 The client shows a short form with a summary and a checkbox. Nothing is sent to
 Alpaca until the person ticks it and submits.
 
-These tools ask:
+Every tool that changes something has its own rule, set by hand in
+[`policy.go`](internal/alpacamcp/policy.go). The rule decides whether the person is
+asked, and the hints the tool advertises: *destructive* (it can remove, overwrite or
+commit money) and *repeat-safe* (MCP's `idempotentHint`: repeating the same call does
+nothing more). Whether a tool asks depends only on this table, never on the hints.
+A new endpoint that changes something stops the server at startup until it has a
+rule, and a test fails.
 
-- `place_stock_order`, `place_crypto_order`, `place_option_order` (buys and sells)
-- `replace_order_by_id`
-- `close_position`, `close_all_positions`
-- `exercise_options_position`
+| Tool | Asks | Repeat-safe | Why |
+|---|---|---|---|
+| `place_stock_order`, `place_crypto_order`, `place_option_order` | yes | no | Buys or sells: spends cash or margin, or opens a short |
+| `replace_order_by_id` | yes | no | Changes a live order; each replacement is a new order |
+| `close_position` | yes | no | Repeating a partial close closes more |
+| `close_all_positions` | yes | no | A closing order for every position, and optionally cancels every order first |
+| `exercise_options_position` | yes | no | Pays or delivers the strike price for every share |
+| `do_not_exercise_options_position` | yes | yes | An in-the-money contract is not exercised, so its value can be lost |
+| `cancel_all_orders` | yes | yes | Removes every order at once, including protective stops |
+| `update_account_config` | yes | yes | Margin, shorting, options level, overnight trading, or blocking all orders |
+| `create_locate` | yes | no | Charges a fee per share (live accounts only) |
+| `cancel_order_by_id` | no | yes | One order the caller names; it can't buy, sell or spend. It can remove a protective stop, so check which order it is |
+| watchlist tools | no | create and add: no; the rest: yes | Lists of symbols; they can't trade or move money |
 
 The summary says whether the account is paper or live, and describes the request in
 plain words, with an estimate where the server can make one. For example:
@@ -871,6 +887,28 @@ error saying nothing was sent to Alpaca. Non-interactive runs (for example
 To turn confirmations off everywhere, set `ALPACA_CONFIRM_ORDERS=false`. On a live
 account the server then logs a warning at startup that orders run without anyone
 confirming.
+
+### Results of close-all and cancel-all
+
+`close_all_positions` and `cancel_all_orders` act on many positions or orders in
+one request, and Alpaca answers with one result per item (HTTP 207). The server
+reads each item before it answers, and returns:
+
+- `outcome`: `accepted` (every item), `rejected` (every item), `mixed`, `unknown`
+  (an item without a readable status, or a reply that can't be read), or
+  `nothing_to_do` (no open positions or orders);
+- `counts` of accepted, rejected and unknown items;
+- `results`: per item, the symbol or order ID, its HTTP status, its outcome, and
+  the closing order's ID and status, or Alpaca's error message and code.
+
+A batch in which nothing was accepted, and something was rejected or is unknown,
+is a tool error (`isError`). The message never suggests calling the tool again:
+after a `mixed` result it says to deal with each rejected item on its own, and
+after an `unknown` one to check the positions or orders first.
+"Accepted" means Alpaca accepted the closing order or the cancel request, not that
+the position is closed or the order is gone; the message says which tool shows the
+final state. The outcome and counts are also in the result's `_meta`
+(`alpaca-mcp/outcome`, `alpaca-mcp/items`) and in the [audit log](#audit-log).
 
 ### Approving orders on a web page
 
@@ -1131,6 +1169,12 @@ expirations and the contracts near the current price.
 - **Order confirmation.** Money-moving tools ask the person to confirm through
   elicitation before they run (see [Confirming orders](#confirming-orders)). Upstream
   places them straight away.
+- **A rule for every tool that changes something.** Hints and approval come from a
+  hand-written table, not from the HTTP method: `close_position` doesn't claim to be
+  repeat-safe, as upstream's DELETE-based hint does.
+- **Batch results read item by item.** `close_all_positions` and `cancel_all_orders`
+  report accepted, rejected, mixed or unknown, and an all-rejected batch is an error
+  (see [Results of close-all and cancel-all](#results-of-close-all-and-cancel-all)).
 - **Interactive views.** `show_portfolio` and `show_option_chain` exist only in this
   port (see [Interactive views](#interactive-views-mcp-apps)).
 - **Sign-in.** The HTTP transports can require OAuth sign-in, with an audit log
@@ -1185,6 +1229,8 @@ cmd/alpaca-mcp-server/      CLI: flags, transports, signal handling
 internal/alpacamcp/
   toolsets.go registry.go   which endpoints are exposed, and how they are named
   openapi.go                spec loading, $ref inlining, tool generation and execution
+  policy.go                 the rule for every tool that changes something
+  batch.go                  reading close-all and cancel-all results item by item
   orders.go marketdata.go   hand-written tools
   docs.go                   ReadMe documentation MCP proxy
   envelope.go               trust-boundary envelope

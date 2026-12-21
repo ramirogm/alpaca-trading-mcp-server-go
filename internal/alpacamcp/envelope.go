@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin"
 )
 
 // Keys of the trust-boundary envelope that wraps every tool result.
@@ -119,7 +121,14 @@ func addGatedTool(s *mcp.Server, tool *mcp.Tool, fn toolFunc, gate *confirmGate)
 			}
 		}
 		payload, isErr := fn(ctx, args)
-		return wrapResult(tool.Name, risk, payload, isErr), nil
+		res := wrapResult(tool.Name, risk, payload, isErr)
+		if b, ok := payload.(batchPayload); ok {
+			// For the audit log and for clients: the batch's outcome,
+			// which IsError alone cannot say.
+			res.Meta[signin.OutcomeMetaKey] = b["outcome"]
+			res.Meta[signin.ItemsMetaKey] = b["counts"]
+		}
+		return res, nil
 	})
 }
 

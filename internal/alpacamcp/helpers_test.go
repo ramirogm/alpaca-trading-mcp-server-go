@@ -14,6 +14,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// testClientOrderID is the client order ID the server makes for an order sent
+// without one, in tests.
+const testClientOrderID = "mcp-test-id"
+
+func init() { newClientOrderID = func() string { return testClientOrderID } }
+
 // recorded is one request received by the fake Alpaca API.
 type recorded struct {
 	Method string

@@ -131,11 +131,11 @@ func TestWriteArgsSentExactly(t *testing.T) {
 		{"close_position", `{"symbol_or_asset_id":"AAPL","percentage":"12.5"}`, "/v2/positions/AAPL?percentage=12.5", ""},
 		{"close_position", `{"symbol_or_asset_id":"AAPL"}`, "/v2/positions/AAPL", ""},
 		{"place_crypto_order", `{"symbol":"BTC/USD","side":"buy","qty":0.123456789123456789}`, "/v2/orders",
-			`{"qty":"0.123456789123456789","side":"buy","symbol":"BTC/USD","time_in_force":"gtc","type":"market"}`},
+			`{"client_order_id":"mcp-test-id","qty":"0.123456789123456789","side":"buy","symbol":"BTC/USD","time_in_force":"gtc","type":"market"}`},
 		{"place_stock_order", `{"symbol":"AAPL","side":"BUY","qty":"2","type":"Limit","limit_price":1000.49,"extended_hours":true}`, "/v2/orders",
-			`{"extended_hours":true,"limit_price":"1000.49","qty":"2","side":"buy","symbol":"AAPL","time_in_force":"day","type":"limit"}`},
+			`{"client_order_id":"mcp-test-id","extended_hours":true,"limit_price":"1000.49","qty":"2","side":"buy","symbol":"AAPL","time_in_force":"day","type":"limit"}`},
 		{"place_option_order", `{"qty":2,"type":"limit","limit_price":-0.35,"legs":[{"symbol":"A","ratio_qty":1,"side":"buy"},{"symbol":"B","ratio_qty":"2","side":"sell"}]}`, "/v2/orders",
-			`{"legs":[{"ratio_qty":"1","side":"buy","symbol":"A"},{"ratio_qty":"2","side":"sell","symbol":"B"}],"limit_price":"-0.35","order_class":"mleg","qty":"2","time_in_force":"day","type":"limit"}`},
+			`{"client_order_id":"mcp-test-id","legs":[{"ratio_qty":"1","side":"buy","symbol":"A"},{"ratio_qty":"2","side":"sell","symbol":"B"}],"limit_price":"-0.35","order_class":"mleg","qty":"2","time_in_force":"day","type":"limit"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool+" "+tc.args, func(t *testing.T) {

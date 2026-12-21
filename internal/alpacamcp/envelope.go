@@ -121,12 +121,18 @@ func addGatedTool(s *mcp.Server, tool *mcp.Tool, fn toolFunc, gate *confirmGate)
 			}
 		}
 		payload, isErr := fn(ctx, args)
+		o, hasOutcome := payload.(outcomeResult)
+		if hasOutcome {
+			payload = o.payload
+		}
 		res := wrapResult(tool.Name, risk, payload, isErr)
-		if b, ok := payload.(batchPayload); ok {
-			// For the audit log and for clients: the batch's outcome,
+		if hasOutcome {
+			// For the audit log and for clients: what happened at Alpaca,
 			// which IsError alone cannot say.
-			res.Meta[signin.OutcomeMetaKey] = b["outcome"]
-			res.Meta[signin.ItemsMetaKey] = b["counts"]
+			res.Meta[signin.OutcomeMetaKey] = o.outcome
+			if o.counts != nil {
+				res.Meta[signin.ItemsMetaKey] = o.counts
+			}
 		}
 		return res, nil
 	})

@@ -726,7 +726,7 @@ time=2026-12-17T16:03:24.118Z level=INFO msg="tool call" tool=place_stock_order 
 | `user`        | the person's ID in the authorization server (the token's `sub`)            |
 | `email`       | the person's email                                                         |
 | `client`      | the client's ID: its CIMD URL                                              |
-| `outcome`     | `ok`, `tool_error`, `protocol_error`, `input_required` (the person was asked to [confirm](#confirming-orders); the confirmed retry is logged on its own line), `mixed` (a batch with some items accepted and some rejected) or `unknown` (a batch item whose result isn't known) |
+| `outcome`     | `ok`, `tool_error`, `protocol_error`, `input_required` (the person was asked to [confirm](#confirming-orders); the confirmed retry is logged on its own line), `mixed` (a batch with some items accepted and some rejected) or `unknown` (a call that changes something whose answer was lost, or a batch item whose result isn't known; see [When Alpaca's answer is lost](#when-alpacas-answer-is-lost)) |
 | `items_accepted`, `items_rejected`, `items_unknown` | for [batch tools](#results-of-close-all-and-cancel-all) only: how many items had each outcome. Symbols, order IDs and messages are never logged |
 
 Requests that are turned away are logged too, with the path and reason:
@@ -909,6 +909,40 @@ after an `unknown` one to check the positions or orders first.
 the position is closed or the order is gone; the message says which tool shows the
 final state. The outcome and counts are also in the result's `_meta`
 (`alpaca-mcp/outcome`, `alpaca-mcp/items`) and in the [audit log](#audit-log).
+
+### When Alpaca's answer is lost
+
+A request that changes something can reach Alpaca and take effect even when its
+answer never comes back. So the server keeps apart what it knows from what it
+doesn't. Every result of a tool that changes something has an `outcome`, in
+`_meta` (`alpaca-mcp/outcome`) and, for errors, in the error itself:
+
+| Outcome | When | `isError` |
+|---|---|---|
+| `accepted` | Alpaca accepted the request. An order was placed; it can still be rejected or cancelled later | no |
+| `filled` | The order was filled at once | no |
+| `rejected` | Alpaca refused it (HTTP 4xx), or returned the order in status `rejected` | yes |
+| `not_sent` | The server could not connect to Alpaca, so nothing left it | yes |
+| `unknown` | It was sent but the answer was lost: a timeout, a dropped connection, the call being cancelled, or an HTTP 5xx such as 502 or 504, which doesn't say what happened | yes |
+
+An `unknown` error has the code `outcome_unknown` and a `reason` (`timeout`,
+`connection_lost`, `cancelled`, `http_502`, …). Its message says how to find out
+what happened (each tool's way is in [`policy.go`](internal/alpacamcp/policy.go))
+and not to send the request again until then. Nothing is ever sent twice by the
+server, and no message says a retry is safe.
+
+**Orders always carry a client order ID.** If the call doesn't give
+`client_order_id`, the server makes one (`mcp-` and 24 hex digits) and sends it
+with the order. The ID is in every order result and error. After an `unknown`
+answer the server looks the order up once by that ID:
+
+- found: the result is the order, with outcome `accepted` or `filled`;
+- not found (`lookup: not_found`): still `unknown`, because a new order can take a
+  moment to show up. Look it up again later with `get_order_by_client_id`, which
+  finds orders in every status, filled and cancelled included;
+- the lookup fails (`lookup: failed`): still `unknown`.
+
+A caller's own `client_order_id` is sent as given, so an approval covers it.
 
 ### Approving orders on a web page
 
@@ -1172,6 +1206,11 @@ expirations and the contracts near the current price.
 - **A rule for every tool that changes something.** Hints and approval come from a
   hand-written table, not from the HTTP method: `close_position` doesn't claim to be
   repeat-safe, as upstream's DELETE-based hint does.
+- **Lost answers are reported as unknown.** A timeout, a dropped connection or an
+  HTTP 5xx on a tool that changes something is `unknown`, not "rejected", and
+  orders always carry a client order ID that the server looks up once (see
+  [When Alpaca's answer is lost](#when-alpacas-answer-is-lost)). Upstream says a
+  retry with the same client order ID is safe; this port never says so.
 - **Batch results read item by item.** `close_all_positions` and `cancel_all_orders`
   report accepted, rejected, mixed or unknown, and an all-rejected batch is an error
   (see [Results of close-all and cancel-all](#results-of-close-all-and-cancel-all)).
@@ -1231,6 +1270,7 @@ internal/alpacamcp/
   openapi.go                spec loading, $ref inlining, tool generation and execution
   policy.go                 the rule for every tool that changes something
   batch.go                  reading close-all and cancel-all results item by item
+  outcome.go                accepted, filled, rejected, not sent or unknown
   orders.go marketdata.go   hand-written tools
   docs.go                   ReadMe documentation MCP proxy
   envelope.go               trust-boundary envelope

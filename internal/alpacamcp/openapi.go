@@ -455,21 +455,35 @@ func (t *genTool) call(ctx context.Context, args map[string]any) (any, bool) {
 	}
 
 	resp, err := t.client.do(ctx, t.op.Method, path, query, body, headers)
+	if p, write := writePolicies[t.def.Name]; write {
+		return t.writeResult(p, resp, err)
+	}
 	if err != nil {
 		if isTimeout(err) {
-			return errorPayload("Request timed out waiting for Alpaca's response. "+
-				"If this call changes state, it MAY have been applied: check the account's orders and "+
-				"positions before doing anything else, and do not call it again until you have.", "timeout", true), true
+			return errorPayload("Request timed out waiting for Alpaca's response.", "timeout", true), true
 		}
 		return errorPayload("HTTP transport error: " + err.Error()), true
 	}
 	if resp.Status >= 400 {
 		return apiErrorPayload(fmt.Sprintf("Alpaca API returned HTTP %d", resp.Status), resp), true
 	}
+	return successPayload(resp), false
+}
+
+// writeResult reads the answer to a call that changes something, keeping
+// apart a refusal, an accepted request and one whose effect is not known.
+func (t *genTool) writeResult(p toolPolicy, resp *apiResponse, err error) (any, bool) {
+	const what = "The request"
+	if err != nil {
+		return writeTransportError(err, what, p.Check), true
+	}
+	if resp.Status >= 400 {
+		return writeHTTPError(resp, fmt.Sprintf("Alpaca API returned HTTP %d", resp.Status), what, p.Check), true
+	}
 	if k, ok := batchTools[t.def.Name]; ok {
 		return interpretBatch(k, resp)
 	}
-	return successPayload(resp), false
+	return outcomeResult{payload: successPayload(resp), outcome: OutcomeAccepted}, false
 }
 
 // titleFromName turns "get_account_info" into "Get Account Info".

@@ -76,7 +76,7 @@ func TestBatchOutcomes(t *testing.T) {
 		body    string
 		err     error
 		isError bool
-		outcome string // in the payload and _meta; "" for request-level failures
+		outcome string // in _meta, and in the payload of a batch reply
 		audit   string
 		counts  [3]int // accepted, rejected, unknown
 		message string
@@ -95,10 +95,12 @@ func TestBatchOutcomes(t *testing.T) {
 			nil, false, OutcomeNothingToDo, "ok", [3]int{0, 0, 0}, "no open position"},
 		{"malformed", "close_all_positions", 207, `{"ok":true}`,
 			nil, true, OutcomeUnknown, "unknown", [3]int{0, 0, 0}, "could not be read"},
-		{"request-level failure", "close_all_positions", 500, `{"code":50010000,"message":"internal server error occurred"}`,
-			nil, true, "", "tool_error", [3]int{}, "HTTP 500"},
+		{"request refused", "close_all_positions", 422, `{"code":40010001,"message":"cancel_orders must be true or false"}`,
+			nil, true, OutcomeRejected, "tool_error", [3]int{}, "HTTP 422"},
+		{"server error", "close_all_positions", 500, `{"code":50010000,"message":"internal server error occurred"}`,
+			nil, true, OutcomeUnknown, "unknown", [3]int{}, "HTTP 500, which does not say"},
 		{"timeout", "close_all_positions", 0, ``,
-			context.DeadlineExceeded, true, "", "tool_error", [3]int{}, "MAY have been applied"},
+			context.DeadlineExceeded, true, OutcomeUnknown, "unknown", [3]int{}, "answer was lost (timeout)"},
 		{"cancel mixed", "cancel_all_orders", 207, `[{"id":"o-1","status":200},{"id":"o-2","status":422}]`,
 			nil, false, OutcomeMixed, "mixed", [3]int{1, 1, 0}, "Rejected: o-2"},
 		{"cancel all accepted", "cancel_all_orders", 207, `[{"id":"o-1","status":200}]`,
@@ -130,7 +132,7 @@ func TestBatchOutcomes(t *testing.T) {
 			if got, _ := res.Meta[signin.OutcomeMetaKey].(string); got != tc.outcome {
 				t.Errorf("_meta outcome = %q, want %q", got, tc.outcome)
 			}
-			if tc.outcome != "" {
+			if _, batch := data["counts"]; batch {
 				if data["outcome"] != tc.outcome {
 					t.Errorf("payload outcome = %v", data["outcome"])
 				}
@@ -148,7 +150,7 @@ func TestBatchOutcomes(t *testing.T) {
 			if !strings.Contains(line, "tool="+tc.tool) || !strings.Contains(line, "outcome="+tc.audit+" ") {
 				t.Errorf("audit line lacks outcome=%s:\n%s", tc.audit, line)
 			}
-			if tc.outcome != "" && !strings.Contains(line, fmt.Sprintf("items_accepted=%d items_rejected=%d items_unknown=%d",
+			if _, batch := data["counts"]; batch && !strings.Contains(line, fmt.Sprintf("items_accepted=%d items_rejected=%d items_unknown=%d",
 				tc.counts[0], tc.counts[1], tc.counts[2])) {
 				t.Errorf("audit line lacks the counts:\n%s", line)
 			}

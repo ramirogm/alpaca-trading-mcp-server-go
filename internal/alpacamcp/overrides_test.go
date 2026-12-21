@@ -50,7 +50,7 @@ func TestPlaceStockOrderDefaultsAndAdvancedInstructions(t *testing.T) {
 	})
 	want := map[string]any{
 		"symbol": "SPY", "side": "sell", "notional": "500", "type": "market", "time_in_force": "day",
-		"advanced_instructions": adv,
+		"advanced_instructions": adv, "client_order_id": testClientOrderID,
 	}
 	if b := f.last(t).Body; !reflect.DeepEqual(b, want) {
 		t.Errorf("body %v\nwant %v", b, want)
@@ -79,7 +79,8 @@ func TestPlaceCryptoOrder(t *testing.T) {
 	f := newFakeAlpaca(t)
 	cs := connect(t, testConfig(f.URL), Options{})
 	call(t, cs, "place_crypto_order", map[string]any{"symbol": "BTC/USD", "side": "buy", "notional": 25.5})
-	want := map[string]any{"symbol": "BTC/USD", "side": "buy", "notional": "25.5", "type": "market", "time_in_force": "gtc"}
+	want := map[string]any{"symbol": "BTC/USD", "side": "buy", "notional": "25.5", "type": "market", "time_in_force": "gtc",
+		"client_order_id": testClientOrderID}
 	if b := f.last(t).Body; !reflect.DeepEqual(b, want) {
 		t.Errorf("body %v\nwant %v", b, want)
 	}

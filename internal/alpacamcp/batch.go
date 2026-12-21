@@ -6,24 +6,12 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-
-	"github.com/ramirogm/alpaca-trading-mcp-server-go/internal/signin"
 )
 
 // Batch tools act on many positions or orders in one request. Alpaca answers
 // HTTP 207 with one result per item, each with its own HTTP status. The
 // request as a whole succeeding says nothing about the items, so the reply is
 // read item by item before it is returned or audited.
-
-// Outcomes of a batch call, also used per item. They are shared with the
-// audit log (signin.OutcomeMixed, signin.OutcomeUnknown).
-const (
-	OutcomeAccepted    = "accepted"
-	OutcomeRejected    = "rejected"
-	OutcomeMixed       = signin.OutcomeMixed
-	OutcomeUnknown     = signin.OutcomeUnknown
-	OutcomeNothingToDo = "nothing_to_do"
-)
 
 // batchKind describes one batch tool.
 type batchKind struct {
@@ -52,19 +40,20 @@ var batchTools = map[string]batchKind{
 	},
 }
 
-// batchPayload is the payload of a batch tool. Its own type lets the tool
-// handler find the outcome to report in _meta.
-type batchPayload map[string]any
-
 // interpretBatch reads a successful (2xx) batch reply. It returns the
 // payload and whether the call counts as failed: when nothing was accepted
 // and something was rejected or is unknown.
 func interpretBatch(k batchKind, r *apiResponse) (any, bool) {
+	p, failed := readBatch(k, r)
+	return outcomeResult{payload: p, outcome: p["outcome"].(string), counts: p["counts"].(map[string]int)}, failed
+}
+
+func readBatch(k batchKind, r *apiResponse) (map[string]any, bool) {
 	body := bytes.TrimSpace(r.Body)
 	v, err := decodeJSON(body)
 	list, isList := v.([]any)
 	if len(body) == 0 || (err == nil && isList && len(list) == 0) {
-		return batchPayload{
+		return map[string]any{
 			"outcome":     OutcomeNothingToDo,
 			"http_status": r.Status,
 			"counts":      map[string]int{OutcomeAccepted: 0, OutcomeRejected: 0, OutcomeUnknown: 0},
@@ -73,7 +62,7 @@ func interpretBatch(k batchKind, r *apiResponse) (any, bool) {
 		}, false
 	}
 	if err != nil || !isList {
-		return batchPayload{
+		return map[string]any{
 			"outcome":      OutcomeUnknown,
 			"http_status":  r.Status,
 			"counts":       map[string]int{OutcomeAccepted: 0, OutcomeRejected: 0, OutcomeUnknown: 0},
@@ -152,7 +141,7 @@ func interpretBatch(k batchKind, r *apiResponse) (any, bool) {
 		outcome = OutcomeAccepted
 		msg = fmt.Sprintf("Alpaca accepted all %d %ss. %s Check %s for the final state.", n, k.what, k.accepted, k.check)
 	}
-	return batchPayload{
+	return map[string]any{
 		"outcome":     outcome,
 		"http_status": r.Status,
 		"counts":      counts,

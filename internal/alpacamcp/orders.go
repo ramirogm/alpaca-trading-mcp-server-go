@@ -2,7 +2,11 @@ package alpacamcp
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"net/http"
+	"net/url"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -11,28 +15,108 @@ import (
 // bracket orders, trailing stops and multi-leg orders. It is split into three
 // focused tools with curated parameters per asset class.
 
-const clientOrderIDDesc = "Unique idempotency key. If the request times out, you can safely retry " +
-	"with the same value — the API will reject duplicates. Recommended for every order."
+const clientOrderIDDesc = "Your ID for this order, unique per order (at most 128 characters). " +
+	"If you leave it out, the server makes one. The result always gives it back, so the order " +
+	"can be found with get_order_by_client_id if Alpaca's answer is lost."
 
-// postOrder submits an order. A timeout is reported explicitly, because the
-// request may have reached Alpaca even though no response arrived: a blind
-// retry could place a duplicate order.
+// newClientOrderID makes a client order ID for an order sent without one.
+var newClientOrderID = func() string {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return "mcp-" + hex.EncodeToString(b)
+}
+
+// lookupTimeout bounds the lookup of an order whose answer was lost.
+const lookupTimeout = 5 * time.Second
+
+// postOrder submits an order once, and never again. Every order carries a
+// client order ID, the caller's or one made here, so that when Alpaca's answer
+// is lost the order can be found. The server then looks it up once; if it is
+// not found, the outcome stays unknown, because a new order can take a moment
+// to show up.
 func postOrder(ctx context.Context, c *apiClient, body map[string]any) (any, bool) {
-	resp, err := c.do(ctx, http.MethodPost, "/v2/orders", nil, body, nil)
-	if err != nil {
-		if isTimeout(err) {
-			return errorPayload("Request was sent but timed out waiting for a response. "+
-				"The order MAY have been placed. Check open orders before "+
-				"retrying. If you set client_order_id, you can safely retry "+
-				"with the same value — the API will reject the duplicate.", "timeout", true), true
+	coid, _ := body["client_order_id"].(string)
+	if coid == "" {
+		coid = newClientOrderID()
+		if coid != "" {
+			body["client_order_id"] = coid
 		}
-		return errorPayload("HTTP transport error: " + err.Error() + ". " +
-			"The order may or may not have reached Alpaca: check open orders before retrying."), true
 	}
-	if resp.Status >= 400 {
-		return apiErrorPayload("API rejected the order", resp), true
+	idField := []any{"client_order_id", coid}
+	check := "Look it up with get_order_by_client_id (client_order_id " + coid + "), which finds it whatever " +
+		"its status, filled and cancelled included; get_orders with status=all lists recent orders."
+	if coid == "" {
+		idField, check = nil, "Find it with get_orders and status=all before placing anything."
 	}
-	return successPayload(resp), false
+
+	resp, err := c.do(ctx, http.MethodPost, "/v2/orders", nil, body, nil)
+	switch {
+	case err != nil:
+		res := writeTransportError(err, "The order", check, idField...)
+		if res.outcome == OutcomeUnknown && coid != "" {
+			return lookupLostOrder(ctx, c, coid, res)
+		}
+		return res, true
+	case resp.Status >= 500:
+		res := writeHTTPError(resp, "", "The order", check, idField...)
+		if coid != "" {
+			return lookupLostOrder(ctx, c, coid, res)
+		}
+		return res, true
+	case resp.Status >= 400:
+		return writeHTTPError(resp, "API rejected the order", "The order", check, idField...), true
+	}
+	return orderOutcome(successPayload(resp))
+}
+
+// orderOutcome classifies an order Alpaca returned.
+func orderOutcome(p any) (any, bool) {
+	m, _ := p.(map[string]any)
+	switch text(m, "status") {
+	case "filled":
+		return outcomeResult{payload: p, outcome: OutcomeFilled}, false
+	case "rejected":
+		return outcomeResult{payload: p, outcome: OutcomeRejected}, true
+	}
+	return outcomeResult{payload: p, outcome: OutcomeAccepted}, false
+}
+
+// lookupLostOrder looks an order up by its client order ID after its answer
+// was lost. Found, it reports the order; otherwise it returns lost, the
+// unknown outcome, with what the lookup saw.
+func lookupLostOrder(ctx context.Context, c *apiClient, coid string, lost outcomeResult) (any, bool) {
+	if ctx.Err() != nil {
+		return lost, true // the caller is gone; it has the ID to look up
+	}
+	lctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	resp, err := c.do(lctx, http.MethodGet, "/v2/orders:by_client_order_id",
+		url.Values{"client_order_id": {coid}}, nil, nil)
+	e := lost.payload.(map[string]any)["error"].(map[string]any)
+	switch {
+	case err == nil && resp.Status < 300:
+		order := successPayload(resp)
+		res, failed := orderOutcome(order)
+		o := res.(outcomeResult)
+		o.payload = map[string]any{
+			"order":           order,
+			"outcome":         o.outcome,
+			"client_order_id": coid,
+			"message": "Alpaca's answer to the order was lost (" + text(e, "reason") + "), so the server " +
+				"looked it up by its client_order_id and found it. The order is below; there is nothing to send again.",
+		}
+		return o, failed
+	case err == nil && resp.Status == http.StatusNotFound:
+		e["lookup"] = "not_found"
+		msg, _ := e["message"].(string)
+		e["message"] = msg + " The server looked it up by its client_order_id and did not find it yet: " +
+			"a new order can take a moment to show up, so that does not mean it was not placed."
+	default:
+		e["lookup"] = "failed"
+	}
+	return lost, true
 }
 
 func setIf(body map[string]any, key, val string) {
